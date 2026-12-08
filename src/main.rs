@@ -187,46 +187,86 @@ async fn composed() {
 }
 
 /// D24 — the one signal the composition consumes (never a Win32 type,
-/// never an event built here): the frozen driver record's metadata name
+/// never an event built here): the frozen driver record's `message` field
 /// (`driver.rs:850` message literal) and the `outcome` field's Debug
 /// rendering (`DispatchOutcome::Entered`, `dispatcher.rs:766,994-997`).
+///
+/// The first argument is the event's **`message` field**, never
+/// `Event::metadata().name()`: `tracing`'s `event!` macro names a callsite
+/// `event <file>:<line>` (`macros.rs:725-730`), so the metadata name can
+/// never equal the literal. Handing it `metadata().name()` made this
+/// predicate `false` for every record — `WM_ENTER_WORLD` was never posted,
+/// the feed never armed, and `translate`'s D4 guard silently discarded
+/// every GUI click (the 8.4.1 arming defect; T59 is its regression).
 ///
 /// cfg: compiled on Windows (the Layer calls it) and under test (T57's
 /// subject). Off-Windows non-test builds have no caller, and a dead
 /// private function would fail `RUSTFLAGS=-D warnings` — the D29
 /// portability boundary, disclosed in the delivery note.
 #[cfg(any(windows, test))]
-fn enter_world_signal(event_name: &str, outcome_debug: &str) -> bool {
-    event_name == "in-world frame dispatched" && outcome_debug.starts_with("Entered")
+fn enter_world_signal(event_message: &str, outcome_debug: &str) -> bool {
+    event_message == "in-world frame dispatched" && outcome_debug.starts_with("Entered")
 }
 
 /// D24 — the composition's stage trigger: a `tracing` `Layer` over the
-/// driver's frozen `Entered` record (§7.1). Its `on_event` visits the
-/// event's `outcome` field, applies [`enter_world_signal`],
-/// and on `true` posts `WM_ENTER_WORLD` at the composed window through
-/// `graphics::window::post_enter_world` — an unset HWND slot means no
-/// target, and D25 orders the slot's fill before the driver starts, so
-/// the skip arm is provably unreachable in the composition.
+/// driver's frozen `Entered` record (§7.1). Its `on_event` applies
+/// [`enter_world_signal_of`], and on `true` posts `WM_ENTER_WORLD` at the
+/// composed window through `graphics::window::post_enter_world` — an unset
+/// HWND slot means no target, and D25 orders the slot's fill before the
+/// driver starts, so the skip arm is provably unreachable in the
+/// composition.
 #[cfg(windows)]
 struct EnterWorldTrigger {
     /// The composed window's handle (D25 step 5).
     hwnd: Arc<OnceLock<isize>>,
 }
 
-/// The `outcome` field's Debug rendering, when the visited event carries
-/// one (every other field type falls through `Visit`'s defaults).
-#[cfg(windows)]
+/// The `message` and `outcome` fields' renderings, when the visited event
+/// carries them (every other field type falls through `Visit`'s defaults).
+///
+/// `message` is `format_args!`'s Debug rendering — the bare literal, no
+/// quotes (`tracing-core` `Value for fmt::Arguments` → `record_debug`;
+/// `record_str` defaults to `record_debug` too, so one arm covers both).
+#[cfg(any(windows, test))]
 struct OutcomeVisitor {
+    /// `Some` once a field named `message` was visited.
+    message: Option<String>,
     /// `Some` once a field named `outcome` was visited.
     outcome: Option<String>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl tracing::field::Visit for OutcomeVisitor {
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "outcome" {
-            self.outcome = Some(format!("{value:?}"));
+        match field.name() {
+            "message" => self.message = Some(format!("{value:?}")),
+            "outcome" => self.outcome = Some(format!("{value:?}")),
+            _ => {}
         }
+    }
+}
+
+/// D24 — the trigger's decision over a visited record: the event's
+/// `message` field and its `outcome` field's Debug rendering, extracted
+/// together and handed to [`enter_world_signal`]. `false` when either
+/// field is absent — the record is not the driver's dispatch line.
+///
+/// This is the whole of `EnterWorldTrigger::on_event`'s decision; only the
+/// HWND slot read and the `post_enter_world` call sit below it, and both
+/// are operator-only under P4-C4 (`WO-8.4.md` §10).
+///
+/// cfg: Windows (the Layer) plus test, so T59 can drive a real `tracing`
+/// event through the real field path on every platform.
+#[cfg(any(windows, test))]
+fn enter_world_signal_of(event: &tracing::Event<'_>) -> bool {
+    let mut visitor = OutcomeVisitor {
+        message: None,
+        outcome: None,
+    };
+    event.record(&mut visitor);
+    match (visitor.message, visitor.outcome) {
+        (Some(message), Some(outcome)) => enter_world_signal(&message, &outcome),
+        _ => false, // no `message` or no `outcome` field — not the dispatch record
     }
 }
 
@@ -240,14 +280,12 @@ where
         event: &tracing::Event<'_>,
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
-        let mut visitor = OutcomeVisitor { outcome: None };
-        event.record(&mut visitor);
-        let Some(outcome) = visitor.outcome else {
-            return; // no `outcome` field — not the driver's dispatch record
-        };
-        if !enter_world_signal(event.metadata().name(), &outcome) {
-            return; // the wrong message, or the wrong outcome of it (E48)
+        // The message field decides, never `metadata().name()` (E48, T59).
+        if !enter_world_signal_of(event) {
+            return; // not the driver's dispatch record, or not its Entered outcome
         }
+        // Operator-only from here (P4-C4): the HWND slot read and the
+        // `PostMessageW` hop have no gate test (`WO-8.4.md` §10).
         if let Some(hwnd) = self.hwnd.get() {
             goonzu_client::graphics::window::post_enter_world(*hwnd);
         }
@@ -256,7 +294,37 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::enter_world_signal;
+    use super::{enter_world_signal, enter_world_signal_of};
+    use goonzu_client::client::commands::{channel, ClientCommand};
+    use goonzu_client::game::action::Order;
+    use goonzu_client::game::dispatcher::DispatchOutcome;
+    use goonzu_client::graphics::screen::ScreenRect;
+    use goonzu_client::input::{InputEvent, InputFeed, MapView};
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// T59's probe: runs the composition's real decision
+    /// ([`enter_world_signal_of`]) over every event that reaches the
+    /// subscriber, so the assertions are on the real `tracing` field path —
+    /// never on a hand-built string.
+    #[derive(Clone, Default)]
+    struct Verdicts(Arc<Mutex<Vec<bool>>>);
+
+    impl<S> tracing_subscriber::Layer<S> for Verdicts
+    where
+        S: tracing::Subscriber,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            self.0
+                .lock()
+                .expect("verdict lock")
+                .push(enter_world_signal_of(event));
+        }
+    }
 
     /// T57 (WO-8.4 §9, E48) — the trigger predicate admits **exactly**
     /// the stage signal: the frozen driver record's message name *and* an
@@ -323,5 +391,124 @@ mod tests {
         ] {
             let _fired = enter_world_signal(name, outcome); // no panic is the assertion
         }
+    }
+
+    /// T59 (regression for the 8.4.1 arming defect; the real-event companion
+    /// to T57) — the composed trigger path end to end, headlessly: a
+    /// **real** `tracing` event shaped exactly like the driver's frozen
+    /// record (`driver.rs:850`) carries the stage message in the event's
+    /// `message` field, never in `Event::metadata().name()`, and only that
+    /// combination arms the feed that turns a click into an order on the
+    /// command channel.
+    ///
+    /// Why it exists: `on_event` used to hand `enter_world_signal` the
+    /// callsite's metadata name, which `tracing`'s `event!` macro renders as
+    /// `event <file>:<line>` (`macros.rs:725-730`). The predicate was
+    /// therefore `false` for every record, `WM_ENTER_WORLD` was never
+    /// posted, `InputFeed::enter_world` never ran, and `translate`'s D4
+    /// guard discarded every GUI click (`armed=true in_world=false`,
+    /// `feed=None` in the live probe). T57 stayed green throughout because
+    /// it hands the function the two literal strings directly — this test
+    /// drives the real macro → real `Event` → real field extraction instead,
+    /// then carries the verdict into the real feed → channel chain.
+    ///
+    /// F-07: the tile expectation is §2.4's hand arithmetic over the view
+    /// the `WM_ENTER_WORLD` arm builds (T58's pinned view): screen
+    /// `(0,0,959,679)` → mid `(480, 340)`; center `(32, 32)` terms are
+    /// `−32·40 + 32·40 = 0` and `−32·20 − 32·20 = −1280`; the click
+    /// `(480, 320)` therefore yields `realx = 480 − 480 − 0 = 0` and
+    /// `realy = 320 − 340 + 1280 + 20 = 1280`, so `real_to_tile` gives
+    /// `((0 + 1280)/40, (0 + 1280)/40) = (32, 32)`, inside the 64×64 map.
+    ///
+    /// P4-C4: no window, no DC, no message struct, no Win32 object and no
+    /// `post_enter_world`/`HWND` — the stimuli are a `tracing` event and a
+    /// scripted `InputEvent` (the sanctioned gate form). The `WM_ENTER_WORLD`
+    /// posting half stays operator-only (`WO-8.4.md` §10).
+    #[test]
+    fn the_stage_record_arms_the_feed_and_a_click_reaches_the_channel() {
+        // ---- Leg 1: the frozen driver record, emitted through the real macro.
+
+        let verdicts = Verdicts::default();
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(verdicts.clone()));
+
+        // driver.rs:850, verbatim in shape: `opcode`, `?outcome`, message literal.
+        let outcome = DispatchOutcome::Entered {
+            char_uniques: vec![3],
+            npcs: 34,
+        };
+        tracing::debug!(opcode = 200u16, ?outcome, "in-world frame dispatched");
+
+        // E48's non-firing rows through the same real-event path: another
+        // outcome of the same message …
+        let outcome = DispatchOutcome::Removed {
+            char_unique: 3,
+            applied: true,
+        };
+        tracing::debug!(opcode = 11u16, ?outcome, "in-world frame dispatched");
+        // … the same outcome under another message …
+        let outcome = DispatchOutcome::Entered {
+            char_uniques: vec![3],
+            npcs: 0,
+        };
+        tracing::debug!(opcode = 241u16, ?outcome, "in-world order echo reported");
+        // … and a record carrying no `outcome` field at all.
+        tracing::debug!("heartbeat sent");
+
+        let seen = verdicts.0.lock().expect("verdict lock").clone();
+        assert_eq!(
+            seen,
+            vec![true, false, false, false],
+            "the stage record must fire and only it: the callsite's metadata \
+             name is `event <file>:<line>`, so the `message` field is the \
+             only carrier of the literal"
+        );
+
+        // ---- Leg 2: the verdict is the composition's only arming input.
+
+        // The receiver is held alive for the whole test: an open channel,
+        // so `send` can only succeed by actually enqueueing.
+        let (sender, _receiver) = channel();
+        let mut feed = InputFeed::new(sender);
+
+        // P4-C4's sanctioned stimulus — a scripted `InputEvent`, the left
+        // press T52 drives through `wm_to_input` to the same coordinates.
+        let click = InputEvent::LeftDown { x: 480, y: 320 };
+
+        // Before the record fires, the D4 guard discards it: the live
+        // symptom, asserted here as the "before" half (WO-8.1 E28/T6, T26).
+        assert_eq!(
+            feed.feed(click).expect("the channel is open"),
+            None,
+            "pre-arm the click must be discarded — nothing reaches the channel"
+        );
+
+        // What the composition does with the verdict: `on_event` →
+        // `WM_ENTER_WORLD` → `InputFeed::enter_world` (the `window.rs` arm).
+        // Arming *from* the verdict makes the chain the assertion: revert
+        // the field extraction and the feed never arms.
+        if seen[0] {
+            feed.enter_world(MapView {
+                screen: ScreenRect {
+                    left: 0,
+                    top: 0,
+                    right: 959,
+                    bottom: 679,
+                },
+                center: (32, 32),
+                map_size: (64, 64),
+            });
+        }
+
+        // The armed feed turns the click into the frozen order. `feed`
+        // returns `Ok(Some(_))` only after `CommandSender::send` returned
+        // `Ok` — i.e. the command is queued on the channel the session
+        // drains (`commands.rs:68-70`).
+        assert_eq!(
+            feed.feed(click).expect("the channel is open"),
+            Some(ClientCommand::Order(Order::Move { x: 32, y: 32 })),
+            "the armed feed must turn the click into Order::Move for tile \
+             (32, 32) — §2.4's hand arithmetic"
+        );
     }
 }

@@ -6,7 +6,7 @@
 //! | Intent | Const | Opcode | Payload |
 //! |---|---|---:|---|
 //! | Order: Move / Attack / SitDown | [`REQUEST_ORDER`] | 240 | `kind u8` + variant fields |
-//! | Chat | [`REQUEST_CHAT`] | 117 | `mode u8` + UTF-8 text |
+//! | Chat | [`REQUEST_CHAT`] | 117 | `siDataSize i16` + `siChatMode i16` + `siSystemTxt i32` + text + NUL |
 //! | Quit to title | [`REQUEST_QUIT`] | 107 | ∅ |
 //! | Return to front | [`REQUEST_FRONT`] | 109 | ∅ |
 //! | Warp to village | [`REQUEST_WARP`] | 146 | `village u16` |
@@ -19,9 +19,11 @@
 //! (`entry.rs:530-535`), which builds the frame; the builders here are pure
 //! payload codecs, tested without I/O (§8.4).
 //!
-//! No in-payload self-descriptors (D2: no `siDataSize`), no padding, no
-//! transmute (D4), coordinates as a clean LE word pair (D5), chat
-//! frame-delimited UTF-8 with typed refusals that never clamp (D6/D7).
+//! No padding, no transmute (D4), coordinates as a clean LE word pair
+//! (D5), chat UTF-8 with typed refusals that never clamp (D6/D7). D2 (no
+//! in-payload self-descriptors) held for the original lean shapes; the
+//! live server contract now requires chat's `siDataSize` prefix (F1–F7,
+//! Owner-approved) — see [`encode_chat`].
 //! [`RESPONSE_ORDER`] (241) is declared here for the inbound half Phase 2
 //! adds to `dispatcher` (D8); nothing parses it yet.
 
@@ -35,7 +37,9 @@ pub const REQUEST_ORDER: u16 = 240;
 /// (`MsgType.h:290`; emitted from `char-order.cpp:118`). Inbound parsing is
 /// Phase 2 (D8); declared now so the constant table is single-sourced (T1).
 pub const RESPONSE_ORDER: u16 = 241;
-/// `GAMEMSG_REQUEST_CHAT` — chat submit, mode + UTF-8 text (`MsgType.h:86`).
+/// `GAMEMSG_REQUEST_CHAT` — chat submit (`MsgType.h:86`); payload follows
+/// the live server contract (F1–F7): `siDataSize i16 | siChatMode i16 |
+/// siSystemTxt i32 | text + NUL` — see [`encode_chat`].
 pub const REQUEST_CHAT: u16 = 117;
 /// `HOPETOQUIT` — quit to the title screen (`MsgType.h:68`).
 pub const REQUEST_QUIT: u16 = 107;
@@ -136,8 +140,9 @@ pub async fn send_order(link: &mut GameLink, order: &Order) -> Result<(), GameEr
 }
 
 /// Chat modes (`CHATMODE_*`, `MsgType-System.h:1085-1097`; value 7 is not
-/// in the table). `ChatMode::System` folds the legacy `siSystemTxt` field
-/// away (D4, `MsgType-System.h:1091`).
+/// in the table). The wire's `siSystemTxt i32` is sent as `0` for every
+/// mode for now (Owner decision, F2) — the legacy System-mode text
+/// (`MsgType-System.h:1091`) is not yet ported (D4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ChatMode {
@@ -153,7 +158,9 @@ pub enum ChatMode {
     Home = 5,
     /// Question channel (`:1090`).
     Ask = 6,
-    /// System message — carries the legacy `siSystemTxt` semantics (D4).
+    /// System message — the legacy `siSystemTxt` channel
+    /// (`MsgType-System.h:1091`); the wire field is currently always `0`
+    /// (Owner decision, F2).
     System = 8,
     /// NPC/villager speech (`:1092`).
     Villager = 9,
@@ -190,8 +197,14 @@ pub enum ActionError {
     Send(#[from] GameError),
 }
 
-/// Encodes a chat payload: `mode u8` + the text's UTF-8 bytes — frame
-/// delimited, no NUL, no `siDataSize` (D2/D6/D7).
+/// Encodes a chat payload on the live server contract: `siDataSize i16`
+/// (= `8 + text.len() + 1`, the payload's own byte length) | `siChatMode
+/// i16` | `siSystemTxt i32` | UTF-8 text + trailing NUL.
+///
+/// `siSystemTxt` is written as `0` for every mode for now — the legacy
+/// System-mode text is not yet ported (Owner decision, F2, disclosed
+/// here). This layout supersedes WO §8.3-D's frozen `mode u8 + text`
+/// image (Owner-approved F1–F7); the refusal contract (D6) is unchanged.
 ///
 /// # Errors
 ///
@@ -208,9 +221,16 @@ pub fn encode_chat(mode: ChatMode, text: &str) -> Result<Vec<u8>, ActionError> {
             max: MAX_CHAT_BYTES,
         });
     }
-    let mut payload = Vec::with_capacity(1 + text.len());
-    payload.push(mode as u8);
+    // MAX_CHAT_BYTES (255) caps siDataSize at 264 — the `as i16` is
+    // provably in range after the refusal above.
+    let si_data_size = (8 + text.len() + 1) as i16;
+    let mut payload = Vec::with_capacity(9 + text.len());
+    payload.extend_from_slice(&si_data_size.to_le_bytes());
+    payload.extend_from_slice(&(mode as i16).to_le_bytes());
+    // F2: siSystemTxt = 0 until the legacy System-mode text is ported.
+    payload.extend_from_slice(&0i32.to_le_bytes());
     payload.extend_from_slice(text.as_bytes());
+    payload.push(0);
     Ok(payload)
 }
 

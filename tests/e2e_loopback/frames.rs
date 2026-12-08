@@ -942,12 +942,14 @@ pub(crate) const MALFORMED_OVERSIZE_WIRE: [u8; 5] = [0xE1, 0xFD, 0x00, 0x64, 0x0
 pub(crate) const MOVE_COMMAND_WIRE: [u8; 10] =
     [0x0A, 0x00, 0x00, 0xF0, 0x00, 0x00, 0x64, 0x00, 0xC8, 0x00];
 
-/// **G2** — an outbound `REQUEST_CHAT` (117), `ChatMode::Town` (03) + the
-/// UTF-8 text `"hi"` (68 69): `usSize` 8 = 6 + 2 LE, `ucChk` 0, `usCmd`
-/// 117 = 0x0075 LE — mode byte then text, no `siDataSize`, no NUL —
-/// WO-7.4 §8 **G2** ← §8.3-**D** layout with mode `03`
-/// (`ChatMode::Town`, `action.rs:149`).
-pub(crate) const CHAT_TOWN_WIRE: [u8; 8] = [0x08, 0x00, 0x00, 0x75, 0x00, 0x03, 0x68, 0x69];
+/// **G2** — an outbound `REQUEST_CHAT` (117) on the live server contract
+/// (F1–F7, supersedes §8.3-**D**), `ChatMode::Town`: `usSize` 16 = 5 + 11
+/// LE, `ucChk` 0, `usCmd` 117 = 0x0075 LE, payload `siDataSize` 11 = 0x000B
+/// LE | `siChatMode` 03 = `ChatMode::Town` | `siSystemTxt` 0 | `"hi"`
+/// (68 69) + NUL — WO-7.4 §8 **G2**.
+pub(crate) const CHAT_TOWN_WIRE: [u8; 16] = [
+    0x10, 0x00, 0x00, 0x75, 0x00, 0x0B, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68, 0x69, 0x00,
+];
 
 /// **G3** — an inbound `RESPONSE_ORDER` (241) echo of the Move, char
 /// unique 4242 = 0x1092 → LE `92 10 00 00` (hand-computed: 4096 + 146),

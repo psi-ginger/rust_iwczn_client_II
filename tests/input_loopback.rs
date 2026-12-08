@@ -69,16 +69,21 @@ const DRIVER_TIME_BUDGET: Duration = Duration::from_secs(60);
 const DOUBLE_TIME_BUDGET: Duration = Duration::from_secs(30);
 
 // ---------------------------------------------------------------------------
-// The frozen §8.3 goldens (WO-8.3 §2.4, literals only — F-07: never
-// regenerated from the client's own encoder).
+// The frozen wire goldens (WO-8.3 §2.4, literals only — F-07: never
+// regenerated from the client's own encoder). The chat image follows the
+// live server contract instead of §8.3-D (F1–F7); it stays a literal.
 // ---------------------------------------------------------------------------
 
 /// The frozen §8.3-**C** SitDown wire image (`WO-step7-in-world-actions.md`
 /// §8.3): `06 00 | 00 | F0 00 | 02` — 6 bytes.
 const SITDOWN_WIRE: [u8; 6] = [0x06, 0x00, 0x00, 0xF0, 0x00, 0x02];
-/// The frozen §8.3-**D** Normal chat `"hi"` wire image: `08 00 | 00 | 75 00 |
-/// 01 68 69` — 8 bytes (mode `01` = `ChatMode::Normal`).
-const CHAT_NORMAL_HI_WIRE: [u8; 8] = [0x08, 0x00, 0x00, 0x75, 0x00, 0x01, 0x68, 0x69];
+/// The Normal chat `"hi"` wire image on the live server contract (F1–F7,
+/// supersedes §8.3-D): `10 00 | 00 | 75 00 | 0B 00 | 01 00 | 00 00 00 00 |
+/// 68 69 00` — 16 bytes (`usSize` 16 = 5 + 11, `siDataSize` 11, `siChatMode`
+/// 01 = `ChatMode::Normal`, `siSystemTxt` 0, text + NUL; literal only).
+const CHAT_NORMAL_HI_WIRE: [u8; 16] = [
+    0x10, 0x00, 0x00, 0x75, 0x00, 0x0B, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68, 0x69, 0x00,
+];
 /// The frozen §8.3-**A** Move layout for G1's tile (103, 101) — 10 bytes
 /// (`usSize 10`, `ucChk 0`, `cmd 240`, `kind 00`, LE x `0x0067`, LE y
 /// `0x0065`).
@@ -291,7 +296,8 @@ async fn raw_insert_key_down_reaches_the_wire_as_the_frozen_sitdown() {
 /// T48 (WO-8.3 §9, E40) — the typed-chat chain: `WM_KEYDOWN(0x0D)` opens
 /// the line (no send), `WM_CHAR 'h'`/`'i'` enter the buffer (no send), the
 /// second `WM_KEYDOWN(0x0D)` flushes `ChatMode::Normal "hi"` — and those
-/// raw messages reach the wire byte-exact as the frozen §8.3-D golden.
+/// raw messages reach the wire byte-exact as the live-contract golden
+/// (F1–F7, supersedes §8.3-D).
 #[tokio::test]
 async fn typed_chat_reaches_the_wire_as_the_frozen_normal_chat() {
     let transcript = Arc::new(Transcript::new());
@@ -370,7 +376,7 @@ async fn typed_chat_reaches_the_wire_as_the_frozen_normal_chat() {
     );
 
     // The byte-exact conversation, then the Normal chat "hi" as the
-    // session's only C2S frame (WO-8.3 §8.3-D, frozen literal).
+    // session's only C2S frame (live server contract, F1–F7, literal).
     let mut expected = expected_conversation(TEST_PASSWORD, TEST_USER, TEST_MAC);
     expected.push(Entry {
         leg: Leg::Game,
@@ -381,8 +387,8 @@ async fn typed_chat_reaches_the_wire_as_the_frozen_normal_chat() {
     assert_eq!(
         transcript.snapshot(),
         expected,
-        "the typed chat must reach the wire byte-exact as the frozen \
-         golden (08 00 00 75 00 01 68 69)"
+        "the typed chat must reach the wire byte-exact as the live \
+         contract golden (10 00 00 75 00 0B 00 01 00 00 00 00 00 68 69 00)"
     );
 }
 
@@ -742,7 +748,8 @@ async fn three_click_walk_reaches_the_wire_as_three_frozen_moves() {
 }
 
 /// T53 (WO-8.4 §9, E43) — the typed-chat chain with its echo: focus,
-/// type `hi`, flush → the frozen §8.3-D C2S golden on the wire, and the
+/// type `hi`, flush → the live-contract C2S chat golden (F1–F7) on the
+/// wire, and the
 /// game double's 118 reply for the session's **own** character
 /// (`CHAR_UNIQUE`, roster name "Hero") is dispatched as
 /// `DispatchOutcome::Chat` — proven through the local D30 DEBUG capture
@@ -850,8 +857,9 @@ async fn typed_chat_flushes_and_its_echo_dispatches() {
          10 s heartbeat tick"
     );
 
-    // The byte-exact conversation: prefix, the frozen §8.3-D C2S golden,
-    // then the 118 reply byte-exact (S2C plaintext, wire_len = plain.len).
+    // The byte-exact conversation: prefix, the live-contract C2S chat
+    // golden (F1–F7), then the 118 reply byte-exact (S2C plaintext,
+    // wire_len = plain.len).
     let mut expected = expected_conversation(TEST_PASSWORD, TEST_USER, TEST_MAC);
     expected.push(Entry {
         leg: Leg::Game,
@@ -869,7 +877,8 @@ async fn typed_chat_flushes_and_its_echo_dispatches() {
         transcript.snapshot(),
         expected,
         "the typed chat and its echo must reach the wire byte-exact \
-         (08 00 00 75 00 01 68 69 out, frame(OP_CHAT, …) back)"
+         (10 00 00 75 00 0B 00 01 00 00 00 00 00 68 69 00 out, \
+         frame(OP_CHAT, …) back)"
     );
 
     // The dispatch side of the echo (E43): the capture holds the frozen

@@ -172,33 +172,38 @@ fn move_coordinates_survive_a_little_endian_round_trip() {
     }
 }
 
-// T5 — Golden D (WO §8.3-D): `mode ‖ text`, no siDataSize, no NUL, and a
-// frame whose usSize is exactly 6 + text.len() (D2/D6/D7).
+// T5 — live server contract (F1–F7, supersedes WO §8.3-D): `siDataSize
+// i16 | siChatMode i16 | siSystemTxt i32 | text | NUL`, and a frame whose
+// usSize is exactly 14 + text.len() = 5 + payload (D6/D7).
 #[test]
-fn chat_payload_is_golden_d_mode_then_utf8_text() {
+fn chat_payload_is_the_frozen_live_server_contract() {
     let payload = encode_chat(ChatMode::Normal, "hi").expect("golden chat encodes");
     assert_eq!(
         payload,
-        [0x01, 0x68, 0x69],
-        "WO §8.3-D payload: mode 01, then 'h' 'i' (3 B)"
+        [0x0B, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68, 0x69, 0x00],
+        "live contract payload: siDataSize 11, mode 01, siSystemTxt 0, \
+         'h' 'i', NUL (11 B)"
     );
     assert_eq!(
         payload.len(),
-        1 + "hi".len(),
-        "D2/D6 — no siDataSize prefix and no NUL terminator: length comes \
-         from the frame alone"
+        8 + "hi".len() + 1,
+        "D6 — siDataSize counts the 8 fixed bytes + text + NUL; the \
+         length is self-described, not frame-derived"
     );
 
     let bytes = frame(REQUEST_CHAT, &payload);
     assert_eq!(
         bytes,
-        [0x08, 0x00, 0x00, 0x75, 0x00, 0x01, 0x68, 0x69],
-        "WO §8.3-D frame: cmd 117 = 0x0075, usSize 8 = 6 + 2"
+        [
+            0x10, 0x00, 0x00, 0x75, 0x00, 0x0B, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68,
+            0x69, 0x00,
+        ],
+        "live contract frame: cmd 117 = 0x0075, usSize 16 = 5 + 11"
     );
     assert_eq!(
         u16::from_le_bytes([bytes[0], bytes[1]]),
-        6 + "hi".len() as u16,
-        "D2 — usSize == 6 + text.len()"
+        14 + "hi".len() as u16,
+        "usSize == 5 (header) + 8 (fixed) + text.len() + 1 (NUL)"
     );
 }
 
@@ -335,8 +340,9 @@ async fn a_pre_handshake_action_send_writes_nothing() {
 }
 
 // T14 — encode → session-cipher wire → peer read-back: both frames come
-// through bit-exact against the §8.3 goldens (the `world_entry` round-trip
-// pattern, `:735`; keys tick per call, `net/cipher.rs:23`).
+// through bit-exact — the order against §8.3-A, the chat against the live
+// server contract (F1–F7; the `world_entry` round-trip pattern, `:735`;
+// keys tick per call, `net/cipher.rs:23`).
 #[tokio::test]
 async fn order_and_chat_survive_the_session_cipher_bit_exact() {
     let (listener, addr) = local_listener().await;
@@ -366,7 +372,7 @@ async fn order_and_chat_survive_the_session_cipher_bit_exact() {
         .expect("chat");
     let (raw_order, raw_chat) = server.await.unwrap();
 
-    // usSize travelled in the clear: 10 for the order, 8 for the chat.
+    // usSize travelled in the clear: 10 for the order, 16 for the chat.
     assert_eq!(
         u16::from_le_bytes([raw_order[0], raw_order[1]]),
         10,
@@ -374,8 +380,8 @@ async fn order_and_chat_survive_the_session_cipher_bit_exact() {
     );
     assert_eq!(
         u16::from_le_bytes([raw_chat[0], raw_chat[1]]),
-        8,
-        "6 + 2 — the chat frame's header size (D2)"
+        16,
+        "5 + 11 — the chat frame's header size (live contract, F1–F7)"
     );
 
     // Decode both with the negotiated session keys — one cipher, ticking
@@ -410,7 +416,7 @@ async fn order_and_chat_survive_the_session_cipher_bit_exact() {
     );
     assert_eq!(
         &plain[5..],
-        &[0x01, 0x68, 0x69],
-        "WO §8.3-D payload recovered bit-exact — golden D on the wire"
+        &[0x0B, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x68, 0x69, 0x00,],
+        "live contract payload recovered bit-exact (F1–F7) — 117 on the wire"
     );
 }

@@ -12,6 +12,12 @@
 > five gates re-run green at **360/360** this session —
 > `docs/audit/2026-11-06-phase-3-final-sign-off-report.md` §9, which declares that Phase IV
 > "may be defined under a fresh charter").
+>
+> **Phase IV status: CLOSED and audited (2026-12-22).** All five rows 8.0–8.4 are `PASSED`
+> (37/37 repo-wide); close-out commit `8f673c9`; final sign-off
+> `docs/audit/2026-12-22-phase-4-final-sign-off-report.md`. The recorded gate baseline at that
+> commit is **422/422** (0 failed / 6 ignored), fmt 0 diffs, doc 0 warnings. **Phase V has not
+> yet been defined** — a fresh charter is required before any Step 9.x row is opened.
 
 ---
 
@@ -178,15 +184,25 @@ clarifications:
 
 | Step | Title | Work order | Status |
 |:---:|:---|:---|:---|
-| 8.0 | Input core — `InputEvent`/`Intent`, keybinds, validation (zero-queue direct feed) | `docs/agents/WO-8.0.md` | `PENDING` (authoritative status: `TASK_MATRIX.md` Phase IV tracker) |
-| 8.1 | Mouse — `screen_to_tile` inverse + click-to-move / target selection | `docs/agents/WO-8.1.md` (to author at opening) | `PENDING` |
-| 8.2 | Keyboard/hotkeys — Enter/Insert/Escape bindings wired to intents | `docs/agents/WO-8.2.md` (to author at opening) | `PENDING` |
-| 8.3 | Driver wiring — `wm_to_input` arms → `CommandSender` on the pump thread | `docs/agents/WO-8.3.md` (to author at opening) | `PENDING` |
-| 8.4 | Live acceptance — moving, chatting, interacting + latency evidence | `docs/agents/WO-8.4.md` (to author at opening) | `PENDING` |
+| 8.0 | Input core — `InputEvent`/`Intent`, keybinds, validation (zero-queue direct feed) | `docs/agents/WO-8.0.md` | `PASSED` (mirror; Verifier @ `fc1a7c7`; 371/371) |
+| 8.1 | Mouse — `screen_to_tile` inverse + click-to-move / target selection | `docs/agents/WO-8.1.md` | `PASSED` (mirror; Verifier @ `f91897e`; 399/399) |
+| 8.2 | Keyboard/hotkeys — Enter/Insert/Escape bindings wired to intents | `docs/agents/WO-8.2.md` | `PASSED` (mirror; Verifier @ `26c07a7`; 399/399) |
+| 8.3 | Driver wiring — `wm_to_input` arms → `CommandSender` on the pump thread | `docs/agents/WO-8.3.md` | `PASSED` (mirror; Verifier @ `8e9ba02`; 414/414) |
+| 8.4 | Live acceptance — moving, chatting, interacting + latency evidence | `docs/agents/WO-8.4.md` | `PASSED` (mirror; Verifier @ `d47d57c`; 421/421) |
 
 Steps are strictly sequential: 8.1/8.2 depend on 8.0; 8.3 wires 8.0–8.2 to the live pump; 8.4
 accepts the whole. A WO is authored **before** its step's first code byte
 (definition-before-implementation); status is authoritative only in `TASK_MATRIX.md`.
+
+> **2026-12-22 Phase IV closed (mirror refresh, Scribe lane under Owner-approved PO):** all
+> **5/5** rows above are `PASSED`, matching the `TASK_MATRIX.md` Phase IV tracker — **37/37**
+> rows repo-wide. Phase IV final code commit `1aaae8c` (`fix(opcode-117)`); close-out commit
+> `8f673c9`. Gates re-run green at **`8f673c9`**: check / clippy / fmt / doc all exit 0 with
+> 0 warnings and 0 diffs, **422 passed / 0 failed / 6 ignored** — the recorded **422/422**
+> baseline for Phase V (row 8.4's certified `Tests Baseline` stays **421/421** @ `d47d57c`,
+> commit-scoped and copyable from `evidence/8.4/test.log`; `1aaae8c` +1 test). Final sign-off:
+> `docs/audit/2026-12-22-phase-4-final-sign-off-report.md`. **Phase V may be defined** under a
+> fresh charter; this document remains the governance baseline for Step 8.x until superseded.
 
 ---
 

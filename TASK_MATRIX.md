@@ -162,3 +162,42 @@ that row's `evidence/` directory (no handwritten numbers).
 > the Scribe lane under directive (this commit); rows 8.0–8.4 open `PENDING` —
 > definition-before-implementation.
 
+---
+
+## Progress Tracker (Phase V — governed by `CONTRIBUTING_PHASE5.md`)
+
+Scope, the four charter decisions (P5-C1 real asset binding with synthetic gate fixtures,
+P5-C2 the Q4 `0,0` anchor lifted to a runtime camera, P5-C3 `DispatcherState` read-only,
+P5-C4 live = evidence only) and the Phase V verification gates (V-G1 headless determinism,
+V-G2 camera/tile round-trip parity, V-G3 no Win32 in unit gates, V-G4 live as evidence) live
+in `CONTRIBUTING_PHASE5.md`. No row may be implemented before its work order exists
+(definition-before-implementation, inherited). Lane ownership and separation of duty are as in
+`CONTRIBUTING_PHASE2.md` "Multi-agent execution model" plus the Phase III/IV clarifications;
+an implementer never writes this table. Status stays `PENDING` until the Verifier records a
+verdict, and every `Tests Baseline` number must be copyable from a log in that row's
+`evidence/` directory (no handwritten numbers).
+
+| Step | Target Milestone | Status | Verified Commit | Tests Baseline | Lanes (I → V) | Work order | Evidence |
+| :---: | :--- | :---: | :---: | :---: | :--- | :--- | :--- |
+| **9.0** | Phase V Charter & Matrix Opening (docs-only kickoff) | `PASSED` | this `docs(qc)` commit (8.0 "verdict in this `docs(qc)` commit" precedent) | 422/422 (parent `53bdfd7`; re-verified exit-0 in this docs-only commit) | Scribe → Owner/QC (kickoff PO) | `CONTRIBUTING_PHASE5.md` + this tracker + `docs/agents/WO-9.1.md` | Docs-only — no `src/**`, `tests/**`, `Cargo.*` writes; five gates exit 0 in this commit; no `evidence/9.0/` bundle (no code delivered, no delivery SHA to clone) |
+| **9.1** | World Map Loading & Camera — bind real map/tile/palette loading (`src/graphics/`) to the 2D render loop and unlock camera tracking (`GetScreenRX/RY` following player tile coordinates, lifting the Phase IV Q4 `0,0` anchor) | `PENDING` | — | — | Implementer → Verifier + Adversary (mutation probes) | `docs/agents/WO-9.1.md` | — |
+| **9.2** | Live Entity Rendering — local `CharClient` and nearby NPCs/players from `DispatcherState` (opcodes 6/11/200) drawn on their live world-map tile coordinates | `PENDING` | — | — | Implementer → Verifier + Adversary (mutation probes) | `docs/agents/WO-9.2.md` (to author at opening) | — |
+| **9.3** | Minimal Chat & Status HUD — live HP/MP status (opcodes 200/215) and an on-screen chat overlay (inbound `opcode=118` feed + live input line sending `opcode=117`) | `PENDING` | — | — | Implementer → Verifier + Adversary (mutation probes) | `docs/agents/WO-9.3.md` (to author at opening) | — |
+
+> **2026-12-22 Phase V kickoff (compact; Scribe lane under the Owner's approved PO):** opened
+> on the signed-off Phase IV baseline `origin/main` @ **`53bdfd7`** (**37/37** rows `PASSED`,
+> five gates green at **422/422**, `docs/audit/2026-12-22-phase-4-final-sign-off-report.md` §9
+> authorizing a fresh charter). `CONTRIBUTING_PHASE5.md`, this tracker section and
+> `docs/agents/WO-9.1.md` are the Step 9.0 deliverable — docs only, `src/**`/`tests/**`/
+> `Cargo.toml`/`Cargo.lock` untouched, five gates re-run exit 0 (422/422) in the same commit.
+> Roadmap is **bottom-up**: 9.1 real map + camera → 9.2 live entities on that map → 9.3
+> status/chat HUD over the world. **Two evidence-based disclosures carried into the charter,
+> not deferred:** (a) **no real `.Map`/`.Mpr` exists anywhere in the tree** (two recursive
+> passes: only `Mask.Spr` 4,896 B and `monarch.pal` 768 B), so 9.1's gates use the in-tree
+> synthetic builders and a real map file is operator-supplied runtime input — live evidence,
+> never a gate (P5-C1); (b) `apply_login_many` (`src/game/dispatcher.rs:1049`) **skips NPC
+> records** and returns only a count (`:1034-1047`), so `nearby` holds players only — 9.2's
+> NPC rendering needs a `src/game/**` change outside any `src/graphics/**` write guard and
+> must be scoped in `WO-9.2.md` (P5-C3). Rows 9.1–9.3 open `PENDING` —
+> definition-before-implementation; `WO-9.2.md`/`WO-9.3.md` are authored at their openings.
+

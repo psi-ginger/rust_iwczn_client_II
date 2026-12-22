@@ -65,11 +65,14 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use crate::input::{InputEvent, InputFeed, MapView};
 
 use super::blit;
+use super::camera::{camera_offset, clamp_view_center};
 use super::draw_map::{draw_map, Tileset};
 use super::framebuffer::{ClipArea, Framebuffer};
-use super::map::MapFile;
+use super::map::{parse_map, MapError, MapFile};
 use super::palette::{RgbMode, TPal};
-use super::present::{present_crop, present_to_window, PresentCrop, SCREEN_RX, SCREEN_RY};
+use super::present::{
+    present_crop, present_crop_at, present_to_window, PresentCrop, SCREEN_RX, SCREEN_RY,
+};
 use super::screen::{ScreenGeometry, ScreenMode, ScreenRect, MAP_TILE_XSIZE, MAP_TILE_YSIZE};
 use super::spr::{load_sprite, LoadedSprite};
 use super::tick::{run_tick, MessageQueue, TickConfig, TickMessage};
@@ -395,6 +398,10 @@ struct WindowState {
     overlay: LoadedSprite,
     pal: TPal,
     map: MapFile,
+    /// Step 9.1 (D5): the focus tile the camera follows — an explicit
+    /// argument of the render loop, not a live `CharClient` read (that is
+    /// 9.2, F-9.1-03). The demo fills it from [`scripted_focus`].
+    focus: (i32, i32),
     tiles: DemoTileset,
     /// Step 8.3 (D19/D21): the input half of the pump thread. `None` in the
     /// 7.2 demo — no session exists, so the `window_proc` input arm is wired
@@ -438,35 +445,50 @@ impl MessageQueue for Win32Queue {
     }
 }
 
-/// Builds one demo frame into `state.fb`: clear, overlay blit, tile-map
-/// draw - then presents it (the per-tick render of the legacy
-/// `GameDrawUpdateScreen`, `Draw.cpp:959`).
+/// Builds one demo frame into `state.fb` (the per-tick render of the
+/// legacy `GameDrawUpdateScreen`, `Draw.cpp:959`): clear, tile-map draw
+/// **through the camera**, overlay blit.
 ///
-/// # Safety
-///
-/// `state_ptr` must point at the live [`WindowState`] owned by
-/// [`run_demo`]; single-threaded use only (the same invariant legacy
-/// keeps over its globals).
-unsafe fn render_and_present(state_ptr: *mut WindowState) {
-    let state = &mut *state_ptr;
-    state.frame = state.frame.wrapping_add(1);
-
+/// Step 9.1 (D3/D5): the map drawn is `state.map` (supplied, not
+/// hand-built), the draw centre is the focus tile clamped to
+/// `[half, map - half]` (`clamp_view_center`, `Map-Client.cpp:233`), and
+/// the present crop carries the camera offset `(rx, ry)`
+/// (`present_crop_at`, `Draw.cpp:1149` `MAP_TILE_XSIZE + GetScreenRX()`).
+/// Pure framebuffer writes — no present, no Win32 call — so a gate test
+/// can drive it headlessly (D6).
+fn render_frame(state: &mut WindowState) {
     // Backbuffer + clip = the legacy per-frame reset
     // (Client.cpp:5718: SetClipArea(0, 0, xsize-1, ysize-1)).
     let clip = ClipArea::new(0, 0, state.geometry.xsize - 1, state.geometry.ysize - 1);
     state.fb.clear(0x0000);
 
+    // The camera: focus tile -> clamped view centre (L11) -> dot offset
+    // (L5/L9). Both refusals degrade to the legacy behaviour rather than
+    // panicking mid-frame (P3-2): a map too small for the view draws
+    // from the focus tile itself, an unrepresentable offset presents the
+    // zero-camera crop.
+    let map_size = (
+        i32::from(state.map.header.map_xsize),
+        i32::from(state.map.header.map_ysize),
+    );
+    let view_center =
+        clamp_view_center(state.focus, map_size, &state.geometry).unwrap_or(state.focus);
+    let (rx, ry) = camera_offset(state.focus, view_center, map_size, &state.geometry)
+        .unwrap_or((SCREEN_RX, SCREEN_RY));
+    state.crop = present_crop_at(&state.geometry, rx, ry);
+
     // 1) Map first - legacy order `GameDraw()` runs `GameDrawMap()` before
-    // any sprite/interface layer (Draw.cpp:925-940). Interior view: no
-    // near-edge clear (mapdraw.cpp:233).
+    // any sprite/interface layer (Draw.cpp:925-940). Near-edge clear
+    // fires on its own once the view centre reaches the border
+    // (mapdraw.cpp:233).
     let screen = state.geometry.screen_rect();
     draw_map(
         &mut state.fb,
         &clip,
         &state.map,
         &state.tiles,
-        32,
-        32,
+        view_center.0,
+        view_center.1,
         &state.geometry,
         &screen,
         &state.pal,
@@ -485,7 +507,36 @@ unsafe fn render_and_present(state_ptr: *mut WindowState) {
     let oy = state.crop.src_y + (state.crop.height - sh) / 2;
     let table = blit::active_color_table(&state.overlay, &state.pal);
     let _ = blit::put_spr(&mut state.fb, &clip, &state.overlay.image, ox, oy, table);
+}
 
+/// Step 9.1 (D5): the demo's scripted focus-tile path — a slow interior
+/// sweep over `20..=44` on both axes, strictly inside the clamp bounds
+/// `[14, 50]` of the 64x64 gate map at half 14 (`Client.cpp:3206-3208`).
+/// Staying interior is deliberate and disclosed: the view centre then
+/// equals the focus tile, so `(rx, ry) == (0, 0)` and the present crop
+/// never leaves the backbuffer (`crop_never_reaches_past_the_backbuffer`
+/// remains true by construction on screen). Live sourcing from
+/// `CharClient` is 9.2 (F-9.1-03).
+fn scripted_focus(frame: u64) -> (i32, i32) {
+    let step = ((frame / 25) % 25) as i32;
+    (20 + step, 20 + (step * 2) % 25)
+}
+
+/// Builds one demo frame into `state.fb` and presents it (the per-tick
+/// render of the legacy `GameDrawUpdateScreen`, `Draw.cpp:959`).
+///
+/// # Safety
+///
+/// `state_ptr` must point at the live [`WindowState`] owned by
+/// [`run_demo`]; single-threaded use only (the same invariant legacy
+/// keeps over its globals).
+unsafe fn render_and_present(state_ptr: *mut WindowState) {
+    let state = &mut *state_ptr;
+    state.frame = state.frame.wrapping_add(1);
+    // Step 9.1 (D5): the demo supplies the focus tile from its scripted
+    // path before the frame is drawn through the camera.
+    state.focus = scripted_focus(state.frame);
+    render_frame(state);
     present_now(state_ptr);
 }
 
@@ -635,10 +686,13 @@ fn windowed_outer_size() -> (i32, i32) {
 }
 
 /// Constructs the demo scene state (pure Rust - no window, no DC): the
-/// real fixture sprite, the real fixture palette, and a synthetic 64x64
-/// map whose cells all point at ref 0 / file 0 (`Map-Layor.cpp:107,129`)
-/// - `FakeTileset`-style construction, but here served by [`DemoTileset`].
-fn build_scene() -> Result<WindowState, String> {
+/// real fixture sprite, the real fixture palette, and the supplied map.
+///
+/// Step 9.1 (D3): the map is an **argument** now — [`build_scene`] passes
+/// the retained gate fixture [`synthetic_demo_map`], a test passes a
+/// `MapFile` produced by [`load_map_bytes`] (`parse_map`), and the
+/// operator path can pass any decoded `.Map`.
+fn build_scene_with_map(map: MapFile) -> Result<WindowState, String> {
     let geometry = ScreenMode::Mode800x600.backbuffer(false); // windowed table
     let crop = present_crop(&geometry);
     let fb = Framebuffer::new(geometry.xsize as usize, geometry.ysize as usize)
@@ -657,6 +711,32 @@ fn build_scene() -> Result<WindowState, String> {
             checker_tile(&diamond, (88, 160, 88)),
         ],
     };
+    Ok(WindowState {
+        hwnd: 0,
+        fb,
+        geometry,
+        crop,
+        mem_dc: 0,
+        dib: 0,
+        dib_bits: std::ptr::null_mut(),
+        cells: 0,
+        frame: 0,
+        overlay,
+        pal,
+        map,
+        // D5: the camera starts on the render's historical centre; the
+        // demo's scripted path takes over on the first frame.
+        focus: (32, 32),
+        tiles,
+        input: None,
+    })
+}
+
+/// Constructs the demo scene with the in-tree gate fixture map (F-9.1-01:
+/// no real `.Map` exists in the tree, so this hand-built 64x64 map is the
+/// only map the committed suite can use). Retained verbatim as the gate
+/// fixture (D3) — the inline construction moved here, byte for byte.
+fn synthetic_demo_map() -> MapFile {
     let cells = 64usize * 64usize;
     // Checkerboard `draw_info` cells: ref 0 on even (x + y), ref 1 on odd
     // (file 0, font 0, unique 0 - decomposition `Map-Layor.cpp:85-151`).
@@ -666,7 +746,7 @@ fn build_scene() -> Result<WindowState, String> {
             ref_index << 16 // LOBYTE(HIWORD) = ref (Map-Layor.cpp:107)
         })
         .collect();
-    let map = MapFile {
+    MapFile {
         header: super::map::CltMapHeader {
             version: 1,
             unique: 0,
@@ -695,23 +775,26 @@ fn build_scene() -> Result<WindowState, String> {
         field_object_map: vec![0; cells],
         field_object_para: vec![0; cells],
         geo_info: None,
-    };
-    Ok(WindowState {
-        hwnd: 0,
-        fb,
-        geometry,
-        crop,
-        mem_dc: 0,
-        dib: 0,
-        dib_bits: std::ptr::null_mut(),
-        cells: 0,
-        frame: 0,
-        overlay,
-        pal,
-        map,
-        tiles,
-        input: None,
-    })
+    }
+}
+
+/// Constructs the demo scene state (pure Rust - no window, no DC): the
+/// real fixture sprite, the real fixture palette, and a synthetic 64x64
+/// map whose cells all point at ref 0 / file 0 (`Map-Layor.cpp:107,129`)
+/// - `FakeTileset`-style construction, but here served by [`DemoTileset`].
+fn build_scene() -> Result<WindowState, String> {
+    build_scene_with_map(synthetic_demo_map())
+}
+
+/// Step 9.1 (D4): the real-file load seam — `.Map` **bytes** in,
+/// [`MapFile`] out via [`parse_map`], with [`MapError`] surfaced by name
+/// (P3-2). Bytes rather than a path: no gate may read a file that is not
+/// committed to the repository (P5-C1) and no `.Map` fixture exists in
+/// the tree (F-9.1-01), so the committed tests carry their byte image
+/// inline; an operator loading a real map from disk composes this with
+/// `std::fs::read` outside every gate.
+pub fn load_map_bytes(bytes: &[u8]) -> Result<MapFile, MapError> {
+    parse_map(bytes)
 }
 
 /// `load_pal` with the demo's fixture bytes (kept separate so the error
@@ -753,14 +836,20 @@ pub fn close_demo() {
 }
 
 /// Step 8.4 (WO-8.4 D27): the composition view, built only from
-/// render-derived inputs — the exact rect [`render_and_present`] draws
-/// through (`screen_rect()`, `screen.rs:129-138`), the render's own
-/// center (`draw_map(…, 32, 32, …)`, the `32, 32` literals above), and
-/// the map actually on screen (`build_scene`'s header, `map_xsize: 64`).
-/// Pure: no state, no Win32 (T58 pins it). Stated divergences (D27): the
-/// center does not follow the player (legacy `Client.cpp:4336`) and the
-/// live map's true dimensions never reach the client — this is the
-/// *rendered* demo map's.
+/// render-derived inputs — the exact rect [`render_frame`] draws
+/// through (`screen_rect()`, `screen.rs:129-138`), the map actually on
+/// screen (`build_scene`'s header, `map_xsize: 64`), and the historical
+/// render centre literal `(32, 32)` (T58 pins it; before 9.1 the render
+/// used that literal too). Pure: no state, no Win32 (T58 pins it).
+/// Stated divergences (D27): the center does not follow the player
+/// (legacy `Client.cpp:4336`) and the live map's true dimensions never
+/// reach the client — this is the *rendered* demo map's. **9.1
+/// disclosure:** the drawn centre now follows the focus tile
+/// ([`clamp_view_center`], D5) while this composed input view keeps the
+/// `(32, 32)` literal, so `screen_to_tile` lags the drawn centre by the
+/// focus step while the scripted path is away from `(32, 32)` — re-syncing
+/// input with the moving camera is 9.2's live wiring (F-9.1-03), and
+/// changing this contract would edit T58's pinned assertions.
 fn enter_world_view(screen: ScreenRect, map_size: (i32, i32)) -> MapView {
     MapView {
         screen,

@@ -38,6 +38,7 @@
 //! | [`framebuffer`] | `Graphics_BasicDraw.cpp:5-63`, `Graphic.h:157-165` |
 //! | [`blit`] | `Graphic_Capsule.cpp:99-133,548-563,901-948`, `Graphics_PutSpr16T.cpp:280-394` |
 //! | [`screen`] | `Client.cpp:3197-3251,5713-5718`, `mapdraw.cpp:36-52`, `map.h:33-36` |
+//! | [`camera`] | `Client.h:1071-1078`, `CommonLogic.h:837-838`, `Client.cpp:1005,4511-4527`, `Map-Client.cpp:175-188,233`, `MapCommon.cpp:751-755` |
 //! | [`draw_map`] | `mapdraw.cpp:167-271,881-936`, `Map-Layor.cpp:79-151` |
 //! | [`present`] | `Draw.cpp:1089-1154`, `Graphic.cpp:266-310` |
 //! | [`tick`] | `main.cpp:1544-1636`, `Client-WinMain.cpp:206-219` |
@@ -45,6 +46,7 @@
 
 pub mod archive;
 pub mod blit;
+pub mod camera;
 pub mod draw_map;
 pub mod framebuffer;
 pub mod map;

@@ -58,16 +58,32 @@ pub struct PresentCrop {
     pub height: i32,
 }
 
-/// The present crop for a backbuffer geometry - `UpdateScreen`'s
-/// arguments as passed at `Draw.cpp:1145-1149` (see module docs for the
-/// term-by-term citation).
-pub const fn present_crop(geometry: &ScreenGeometry) -> PresentCrop {
+/// The camera-aware present crop (`WO-9.1.md` §4 D1): `UpdateScreen`'s
+/// arguments as passed at `Draw.cpp:1145-1149`, with the source origin
+/// `MAP_TILE_XSIZE + GetScreenRX()` / `MAP_TILE_YSIZE + GetScreenRY()`
+/// (`:1149`) now carrying an explicit camera offset instead of the
+/// compile-time Q4 anchor.
+///
+/// Additive by design (D1/F-9.1-05): [`present_crop`] stays the zero-camera
+/// wrapper, so the two pinned crop tests keep passing unchanged.
+pub const fn present_crop_at(geometry: &ScreenGeometry, rx: i32, ry: i32) -> PresentCrop {
     PresentCrop {
-        src_x: MAP_TILE_XSIZE + SCREEN_RX,
-        src_y: MAP_TILE_YSIZE + SCREEN_RY,
+        src_x: MAP_TILE_XSIZE + rx,
+        src_y: MAP_TILE_YSIZE + ry,
         width: geometry.xsize - MAP_TILE_XSIZE * 2,
         height: geometry.ysize - MAP_TILE_YSIZE * 2,
     }
+}
+
+/// The present crop for a backbuffer geometry - `UpdateScreen`'s
+/// arguments as passed at `Draw.cpp:1145-1149` (see module docs for the
+/// term-by-term citation).
+///
+/// Step 9.1 (D1): the zero-camera specialization of [`present_crop_at`] -
+/// `GetScreenRX/RY` stay `0` here (`Client.cpp:1005`), byte-identical to
+/// the pre-camera crop both pinned tests assert.
+pub const fn present_crop(geometry: &ScreenGeometry) -> PresentCrop {
+    present_crop_at(geometry, SCREEN_RX, SCREEN_RY)
 }
 
 /// Direct on-screen present (Windows only): mirror the backbuffer into the
@@ -204,6 +220,39 @@ mod tests {
                 (sx, sy, w, h),
                 "{cite}"
             );
+        }
+    }
+
+    /// T9.1-8 (`WO-9.1.md` §6): D1 added nothing at the zero camera - for
+    /// every `ScreenMode` and both windowed/fullscreen rows,
+    /// `present_crop_at(g, 0, 0) == present_crop(g)`, and both are the
+    /// `(80, 40)` one-tile origin `Draw.cpp:1149` pins with
+    /// `siRX = siRY = 0` (`Client.cpp:1005`). A camera-aware rewrite that
+    /// changed the zero-camera behavior would fail here.
+    #[test]
+    fn the_present_crop_at_the_zero_camera_equals_the_legacy_crop() {
+        for mode in [
+            ScreenMode::Mode800x600,
+            ScreenMode::Mode1024x768,
+            ScreenMode::Mode1024x600,
+            ScreenMode::Mode1280x1024,
+        ] {
+            for fullscreen in [false, true] {
+                let g = mode.backbuffer(fullscreen);
+                assert_eq!(
+                    present_crop_at(&g, SCREEN_RX, SCREEN_RY),
+                    present_crop(&g),
+                    "{mode:?} fullscreen={fullscreen}: present_crop_at(g, 0, 0) must equal \
+                     present_crop(g) (WO-9.1 D1, Draw.cpp:1149)"
+                );
+                assert_eq!(
+                    (present_crop(&g).src_x, present_crop(&g).src_y),
+                    (80, 40),
+                    "{mode:?}: the zero-camera origin is the legacy \
+                     MAP_TILE_XSIZE + GetScreenRX / MAP_TILE_YSIZE + \
+                     GetScreenRY = (80, 40) (Draw.cpp:1149 with Client.cpp:1005)"
+                );
+            }
         }
     }
 

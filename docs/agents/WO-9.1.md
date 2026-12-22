@@ -421,3 +421,100 @@ window, display or network (V-G3 — `render_frame` is pure framebuffer writes).
 
 **Stopped for Verifier review.** No merge, no push, no `TASK_MATRIX.md` edit (row 9.1 copy
 target: **431/431**, taken from `evidence/9.1/test.log`).
+
+### Verdict - Verifier
+
+**Status: PASSED** - formally verified 2026-12-22 on a fresh S4 clean clone of
+`git@github.com:psi-ginger/rust_iwczn_client_II.git`, branch
+`step/9.1-world-map-camera`, checked out at the code delivery SHA **`e52f08c`**
+(the docs tip `189ba34` adds only this WO's return blocks + `evidence/9.1/`;
+`src/**` and `Cargo.*` are byte-identical between the two, so gating `e52f08c`
+fully characterizes the delivery), porcelain clean before and after every run.
+Verifier run records: `evidence/9.1/verifier/`.
+
+**Write guard (§5): PASS** - `git diff --name-only abe9912..e52f08c` = exactly the
+five W-files (`camera.rs` new, `mod.rs`, `present.rs`, `window.rs`,
+`window/tests.rs`); the docs commit `189ba34` = `docs/agents/WO-9.1.md` +
+`evidence/9.1/` only; `screen.rs`/`map.rs`/`draw_map.rs`, `tests/**`, `Cargo.*`,
+`GoonZu_Source/**`, `TASK_MATRIX.md`, `CONTRIBUTING*.md` untouched (Verifier
+hunk-level review of all five files + `evidence/9.1/write-guard.txt` agree;
+red-flag scan: 0 added `#[ignore]`/`allow`/`todo!`, 0 deleted assertions).
+
+**Both gate runs green** (`RUSTFLAGS=-D warnings` on check; run 1 pre-probe, run 2
+post-probe on the restored pristine tree - both run by the Verifier, not copied
+from the delivery):
+
+| Gate | Command | Run 1 | Run 2 |
+|---|---|---:|---:|
+| 1 | `RUSTFLAGS=-D warnings cargo check --all-targets` | 0 | 0 |
+| 2 | `cargo clippy --all-targets -- -D warnings` | 0 | 0 |
+| 3 | `cargo fmt --check` | 0 - 0 diffs | 0 - 0 diffs |
+| 4 | `cargo test` | 0 - **431 passed / 0 failed, 6 ignored** | 0 - **431 passed / 0 failed, 6 ignored** |
+| 5 | `cargo doc --no-deps` | 0 - 0 warnings | 0 - 0 warnings |
+
+**Baseline:** 422 -> **431** (+9 = T9.1-1..9; matrix copy target **431/431** from
+`evidence/9.1/test.log`): 382 lib + 2 `goonzu_client` + 11 `asset_fixtures` +
+25 `e2e_loopback` + 11 `input_loopback` = 431; 6 ignored, byte-identical
+`#[ignore]` set (+0). Five full-suite runs in total (implementer pre-probe /
+post-probe / clonecheck + these two Verifier runs) reported identical counts
+(V-G1).
+
+**Probes (§7): 5/5 independently reproduced at exit 101** - one semantic break at
+a time in the Verifier's own clean clone, plain `cargo test <name>`, then
+`git checkout --` restore + porcelain clean after **each**:
+
+| # | Mutation | Named test | Exit |
+|---|---|---|---:|
+| M1 | `camera_offset` returns `(0,0)` (Q4 silently restored) | `camera_offset_follows_the_focus_tile` (T9.1-2) | 101 |
+| M2 | 40 <-> 20 half-size swap in all four terms | `camera_offset_matches_the_legacy_screen_transform` (T9.1-3) | 101 |
+| M3 | map-edge clamp deleted (`Ok(focus)`) | `camera_offset_clamps_at_the_map_edge` (T9.1-5) | 101 |
+| M4 | classic off-by-one x centre in `draw_center_xy` | `the_tile_at_the_view_center_lands_on_the_screen_center` | 101 |
+| M5 | header length 176 -> 175 in `parse_map` | `real_map_bytes_parse_and_reach_the_framebuffer` (T9.1-6) **and** `malformed_map_bytes_are_refused_by_name` (T9.1-7) | 101 + 101 |
+
+M4/M5 transiently touched read-only `screen.rs`/`map.rs` - the §7 table's own
+target files - and were restored byte-identical; neither is in the delivery diff.
+
+**Evidence integrity:** `evidence/9.1/SHA256SUMS` verifies **24/24** - 17 files
+byte-identical as committed; the 7 `.txt` files match their CRLF checkout form
+(manifest hashed over working bytes vs LF blobs; content identical - the Phase
+III L-2 EOL class). The implementer's `clonecheck/` (same SHA, same counts)
+matches Verifier run 1 exactly.
+
+**Findings adjudication (all non-blocking):**
+
+- **D2** two-function composition (`clamp_view_center` + `camera_offset`,
+  `Result`-typed): §6's contract (identity, term-for-term legacy transform,
+  round-trip, edge bound) is satisfied and pinned by T9.1-1..5; named refusals
+  are strictly stronger than a silent clamp. Non-blocking.
+- **D4** bytes-only seam: P5-C1 forbids a gate reading an uncommitted file and no
+  `.Map` is in the tree (F-9.1-01), so the path half could never be gated; §4's
+  "bytes **or** path" is met. Non-blocking.
+- **F-9.1-06** (`.Map` has no magic/version field): source-faithful named
+  refusals instead (`Truncated{Header,IdMap,GeoInfoDims,Layer0DrawInfo}`) -
+  source wins over §6 prose per the P3-1 rule, no `map.rs` edit. Non-blocking.
+- **F-9.1-07** (§7 M4 literal wording unobservable on the tabled test): confirmed
+  - that test's only call has centre == tile, so the literal permutation cannot
+  fail. The wording's parenthetical (classic off-by-one) was executed by the
+  Verifier at exit 101 (M4 above); the literal swap is recorded as an ad-hoc
+  reverse check at exit 0. No test edited to force a failure - work-order
+  wording defect, not a delivery defect. Non-blocking.
+- **F-9.1-08** (input view vs drawn centre drift): pre-existing and T58-pinned
+  (`WO-8.4` D27); fixing it would need T58 edits forbidden here -> **9.2**;
+  disclosed on `enter_world_view`'s doc comment, T58 green unchanged.
+  Non-blocking.
+
+**V-G1-V-G3 spot checks:** determinism pinned by T9.1-9 (byte-identical frames
+x2) + five identical suite counts; round-trip parity = T9.1-4 + T9.1-3
+(probe-verified), zero-offset-at-centre = T9.1-1 (Q4 generalised, not discarded);
+no Win32 object in any gate (`render_frame` is pure framebuffer writes; the
+`#[ignore]` set is byte-identical).
+
+**Live smoke (V-G4 / P5-C4 - evidence only, never a gate):** both ngrok endpoints
+(`0.tcp.ap.ngrok.io:27184` front / `:27308` game) accept TCP from this host
+(360 ms / 35 ms); **zero payload bytes and no credentials sent or recorded**. A
+full on-screen run requires the operator GUI screen and was **not performed** -
+no `live/` bundle exists and §9 requires none; `PASSED` is unaffected.
+
+**Matrix:** row 9.1 -> `PASSED`, delivery SHA `e52f08c`, **431/431**.
+
+**STOP - no merge, no push.** `RELEASE-READY` / `QC_REVIEW` for the Owner.

@@ -214,7 +214,7 @@ exists.
 | Step | Title | Work order | Status |
 |:---:|:---|:---|:---|
 | 9.0 | Phase V charter & matrix opening (docs-only kickoff) | `CONTRIBUTING_PHASE5.md` + this tracker + `docs/agents/WO-9.1.md` | `PASSED` (Scribe-lane kickoff under the Owner's PO; verdict recorded in this `docs(qc)` commit — 8.0 precedent) |
-| 9.1 | World map loading & camera — bind real map/tile/palette loading (`src/graphics/`) to the 2D render loop; camera tracks the player tile, lifting the Phase IV Q4 `0,0` anchor | `docs/agents/WO-9.1.md` | `PENDING` |
+| 9.1 | World map loading & camera - bind real map/tile/palette loading (`src/graphics/`) to the 2D render loop; camera tracks the player tile, lifting the Phase IV Q4 `0,0` anchor | `docs/agents/WO-9.1.md` | `PASSED` (Verifier verdict in `WO-9.1.md` §13; both gate runs exit-0 at **431/431** on a clean clone at `e52f08c`, 5/5 probes independently reproduced at exit 101, D2/D4 + F-9.1-06/07/08 non-blocking, F-9.1-08 → 9.2; verdict in this `docs(qc)` commit) |
 | 9.2 | Live entity rendering — local `CharClient`, nearby players and NPCs from `DispatcherState` (opcodes 6/11/200) drawn on their live world-map tile coordinates | `docs/agents/WO-9.2.md` (to author at opening) | `PENDING` |
 | 9.3 | Minimal chat & status HUD — live HP/MP status (opcodes 200/215) plus an on-screen chat overlay (inbound `opcode=118` feed, live input line sending `opcode=117`) | `docs/agents/WO-9.3.md` (to author at opening) | `PENDING` |
 

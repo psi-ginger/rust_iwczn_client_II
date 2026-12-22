@@ -1,0 +1,7 @@
+﻿clean clone at the delivery SHA - gates
+clone dir: C:\Users\Noncat\AppData\Local\Temp\opencode\wo91-clone
+HEAD: e52f08c1b7e27e5b078ffc6d7a9731971f5d472a
+porcelain before gates: []
+check=0 clippy=0 fmt=0 test=0 doc=0
+fmt.log bytes: 0
+doc.log warnings: 0

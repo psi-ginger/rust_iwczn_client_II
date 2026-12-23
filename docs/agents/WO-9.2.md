@@ -506,3 +506,108 @@ under `CAPTURE` (DoD 7 / D2).
 
 **Stopped for Verifier review.** No merge, no push, no `TASK_MATRIX.md` edit (row 9.2 copy
 target: **439/439**, taken from `evidence/9.2/test.log`).
+
+---
+
+### Verdict - Verifier
+
+**Step 9.2 — Live Entity Rendering · independent Verifier (S4) review · 2026-12-23.**
+Delivery: code **`8177359846f0c76ee8353e19a25783cc98475f60`** / docs+evidence
+**`83144f710c5841f5ba9c6649818cbc586ed83852`** (baseline `1db822a`). Verifier lane
+independent from the Implementer; every gate, probe and record below was produced by
+the Verifier from fresh artifacts, not copied from the delivery bundle.
+
+**Write guard (§5) — COMPLIANT.** `git diff --name-only 1db822a..8177359` is exactly
+W1–W8 (8 files: `src/game/{entity_view.rs,dispatcher.rs,mod.rs,dispatcher/tests.rs}`,
+`src/graphics/{entity.rs,mod.rs,window.rs,window/tests.rs}`); zero paths outside the
+guard — `src/main.rs`, `src/client/**`, `src/input/**`, `tests/**`, `Cargo.*` untouched.
+Red-flag scan: 0 added `#[ignore]`, 0 added `#[allow]`, 0 `todo!`/`unimplemented!`,
+`#[ignore]` set ±0 across the diff (6 → 6); the single deleted line matching `assert`
+is a doc comment from the authorized T58 re-scope (D5.2).
+
+**Gates (§8) — 2/2 runs green on an independent clean clone.** Fresh
+`git clone git@github.com:psi-ginger/rust_iwczn_client_II.git` checked out at `8177359`,
+porcelain `[]` before run 1:
+
+| Gate | run 1 (pre-probe) | run 2 (post-probe) |
+|---|---|---|
+| `RUSTFLAGS=-D warnings cargo check --all-targets` | 0 | 0 |
+| `cargo clippy --all-targets -- -D warnings` | 0 | 0 |
+| `cargo fmt --check` (0-byte log) | 0 | 0 |
+| `cargo test` — **439 passed / 0 failed / 6 ignored** (parsed from `test.log`) | 0 | 0 |
+| `cargo doc --no-deps` (0 warnings) | 0 | 0 |
+
+**Mutation probes (§7) — 6/6 (+ T58) independently reproduced at exit 101**, each
+applied by the Verifier to the committed delivery SHA, run as the named test, then
+restored with `git checkout HEAD -- <file>` and confirmed `git status --porcelain` = `[]`:
+
+| ID | Named test failed (exit 101) | Panic anchor |
+|---|---|---|
+| M1 | `a_login_many_npc_record_is_counted_and_retained` | `dispatcher/tests.rs:807` |
+| M2 | `the_entity_snapshot_projects_dispatcher_state_without_mutating_it` | `entity_view.rs:272` |
+| M3 | `entities_beyond_the_25_tile_window_are_culled` | `entity.rs:286` |
+| M4 | `the_local_character_tile_becomes_the_camera_focus` | `window/tests.rs:711` |
+| M5 | `the_click_view_stays_in_sync_with_the_drawn_center` (+ T58 `enter_world_view_pins_the_render_center_and_map_size` in a second run) | `window/tests.rs:851` / `:346` |
+| M6 | `published_snapshots_round_trip_through_the_read_only_store` | `entity_view.rs:346` |
+
+**Findings & deviations — all adjudicated NON-BLOCKING:**
+
+- **F-9.2-07** (`CAPTURE` thread-local vs the literal "global `AtomicBool`") —
+  non-blocking, deviation-by-strengthening. Verified in code: thread-local `Cell<bool>`
+  (`entity_view.rs:84`); both `publish` and `clear` gate on it under `cfg(test)`
+  (`:136`, `:164`); the `Capture` guard clears the store and disarms panic-safely on
+  drop (`:236-239`); non-test builds publish unconditionally (the WO's live contract).
+  A *global* flag would let a parallel dispatcher test publish during T9.2-4's capture
+  window — defeating D2's isolation intent, which the thread-local upholds. Only
+  T9.2-4 reads the store (DoD 7 verified).
+- **F-9.2-08** (probe-restore incident, process) — non-blocking, fully recovered and
+  disclosed. The decisive evidence is this review's own probe run: 6/6 from the
+  committed SHA with porcelain `[]` after every restore and both gate runs green, plus
+  bundle integrity 31/31 — no recorded number in the bundle derives from a mutated tree.
+- **Deviations 1–6** — non-blocking: (1) D3 layer order (entity pass after the overlay
+  blit; legacy draws characters after the map layer — `Draw.cpp:925-940`,
+  `Char-Draw.cpp:1142` — disclosed on `render_frame`; T9.2-7's goldens pin it);
+  (2) = F-9.2-07; (3) W2's `my_char_unique` accessor is read-only
+  (`dispatcher.rs:995`, precedent `world_entry.rs:807`), file-granular guard honoured
+  (W2 is the file), zero behaviour change; (4) `render_frame -> (i32, i32)` return —
+  existing callers ignore it, no other call-site changed; (5) `draw_entities` count =
+  cull-passed marker draws, documented on the fn, T9.2-6's fixture is on-screen;
+  (6) T58 re-scope — pre-authorized by D5.2, name retained.
+- **F-9.2-01…06** stand as dispositioned at definition time. **F-9.2-06 live
+  observation:** during the ~20 s in-world window the server sent no frame for any
+  `char_unique != 22` and no non-local opcode-200 — NPCs were static in-window. If
+  pursued this is a `src/protocol`/`src/game` opcode-discovery item, not a rendering
+  defect (the port renders what the wire carries, P3-1).
+
+**Spot checks:** V-G1 — identical test counts across both clean-clone runs (439/439/6);
+V-G3 — no Win32 object, window, socket or network call in either new file; P3-1 —
+E4 confirmed at `GoonZu_Source/.../mapdraw.cpp:326` (Chebyshev `length`) and E10 at
+`Client-Login.cpp:79` (`PushChar(&clinfo)` in the record walk); evidence bundle
+`SHA256SUMS` **31/31 verified** by the Verifier.
+
+**Mandatory live real-test (V-G4 / P5-C4, evidence only) — 6/6 PASS.** Step 9.2
+binary built by the Verifier from `8177359` in the clean clone; temp harness
+(`Temp\opencode\gui_verify_91.ps1`, reconstructed-equivalent flow — no repository file
+created or modified); tunnels front `0.tcp.ap.ngrok.io:27184` / game `:27308`;
+credentials process-env only (Owner-supplied, never printed, logged or recorded);
+harness exit **0**, stderr **0 bytes**, 0 residual processes:
+
+| # | Stage | Result | Evidence (client DEBUG, redacted) |
+|---|---|---|---|
+| 1 | Login (front + game handshake) | PASS | `entered=True exited=False`; front handshake `stage=SecretKey` -> `world list worlds=1` -> `game handshake complete char_unique=22` |
+| 2 | Enter World (opcode 6 / NPCs) | PASS | `character selected stage=CharSelected slot=0` -> `opcode=6 outcome=Entered { char_uniques: [], npcs: 34 }` |
+| 3 | Move (click -> order echo + opcode 200) | PASS | baseline `echo=0 200=0` -> click `400,300` -> `order echo reported char_unique=22 target=Local` + `opcode=200 outcome=Applied` |
+| 4 | SitDown (Insert -> order echo) | PASS | `VK_INSERT` -> `order echo reported char_unique=22 target=Local` |
+| 5 | Chat `"hi"` (117 -> 118 echo) | PASS | `opcode=118 outcome=Chat(ChatMessage { ... player_name: "Tester2", text: "hi" })`; no disconnect |
+| 6 | Heartbeat / Teardown | PASS | `heartbeat_after_chat=True`; `disconnect\|error\|warn\|refus = 0`; stderr 0 bytes; process alive through scan |
+
+Window `hwnd=263068 rect=0,0 - 784,561`; raw log 65 lines
+(`Temp\opencode\live91\`, retained in operator temp, evidence-only, not committed).
+Redaction: no credential values, no raw front opcode 1 / game opcode 2 payload bytes
+in any record above or in the retained logs.
+
+**VERDICT: PASSED.** Row 9.2 set to `PASSED` / `8177359` / `439/439` in
+`TASK_MATRIX.md` and `CONTRIBUTING_PHASE5.md`; redacted live matrix archived at
+`evidence/9.2/live/README.md`.
+
+**STOP — no merge to `main`, no push to `origin` — awaiting explicit Owner approval.**

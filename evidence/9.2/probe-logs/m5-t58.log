@@ -1,0 +1,24 @@
+   Compiling goonzu_client v0.1.0 (C:\Data\06_Client_Goonzu\rust_iwczn_client_II)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.58s
+     Running unittests src\lib.rs (target\debug\deps\goonzu_client-c0e7f20001d7119c.exe)
+
+running 1 test
+test graphics::window::tests::enter_world_view_pins_the_render_center_and_map_size ... FAILED
+
+failures:
+
+---- graphics::window::tests::enter_world_view_pins_the_render_center_and_map_size stdout ----
+
+thread 'graphics::window::tests::enter_world_view_pins_the_render_center_and_map_size' (29084) panicked at src\graphics\window\tests.rs:346:5:
+assertion `left == right` failed: D5.2: the supplied centre — a non-(32, 32) one — passes through verbatim: clicks decode against exactly the centre the render drew
+  left: MapView { screen: ScreenRect { left: 0, top: 0, right: 959, bottom: 679 }, center: (32, 32), map_size: (64, 64) }
+ right: MapView { screen: ScreenRect { left: 0, top: 0, right: 959, bottom: 679 }, center: (41, 17), map_size: (64, 64) }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    graphics::window::tests::enter_world_view_pins_the_render_center_and_map_size
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 390 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

@@ -196,13 +196,19 @@ fn pc_record(
 /// One 68-byte `MAKECHARTYPE_NPC` common head — the record form the live
 /// server's world-entry broadcast is made of (`evidence/live/decode2.log`:
 /// 34 x 68, every head `uiType = 0`; stride dual-sourced at
-/// `MAKE_CHAR_INFO_COMMON_PAYLOAD_LEN`, `char_info.rs`).
-fn npc_record(unique: u16, level: u8) -> Vec<u8> {
+/// `MAKE_CHAR_INFO_COMMON_PAYLOAD_LEN`, `char_info.rs`). Step 9.2 (D1):
+/// `x`/`y` are parameters now, because the retention contract pins the
+/// 68-byte head's `uiX`/`uiY` (T9.2-1) — `char_info.rs:502,505`.
+fn npc_record(unique: u16, level: u8, x: u16, y: u16) -> Vec<u8> {
     let mut record = vec![0u8; MAKE_CHAR_INFO_COMMON_PAYLOAD_LEN];
     let type_kind = MAKECHARTYPE_NPC | (0x2A_u32 << 1); // uiType | uiMakeCharKind
     let unique_level = u32::from(unique) | (u32::from(level) << 16);
+    let life_x = u32::from(x) << 20; // uiLife = 0 | uiX (bits 20-29)
+    let y_map_speed = u32::from(y); // uiY (bits 0-9); map_index/speed 0
     record[0..4].copy_from_slice(&type_kind.to_le_bytes());
     record[4..8].copy_from_slice(&unique_level.to_le_bytes());
+    record[8..12].copy_from_slice(&life_x.to_le_bytes());
+    record[12..16].copy_from_slice(&y_map_speed.to_le_bytes());
     record
 }
 
@@ -769,18 +775,21 @@ fn a_re_received_record_refreshes_the_birth_fields_and_keeps_the_deltas() {
 }
 
 #[test]
-fn a_login_many_npc_record_is_counted_and_skipped() {
-    // LIVE-01: the live world-entry broadcast is NPC-led (34 x 68-byte
-    // records, `evidence/live/decode2.log`), so an NPC record is the normal
-    // case, not an error. The dispatcher's table models the players its
-    // other opcodes act on; an NPC record upserts nothing but is counted
-    // into the outcome, so the skip stays observable (`apply_login_many`
-    // docs) — a mis-strided walk would surface here as a wrong count.
+fn a_login_many_npc_record_is_counted_and_retained() {
+    // T9.2-1 (WO-9.2.md §6, re-scopes `..._counted_and_skipped`; F-9.1-04
+    // resolved by D1). LIVE-01: the live world-entry broadcast is NPC-led
+    // (34 x 68-byte records, `evidence/live/decode2.log`), so an NPC record
+    // is the normal case, not an error. E10 (`Client-Login.cpp:79`): the
+    // legacy walk `PushChar`es every record it reads from **both**
+    // branches — an NPC record now upserts into `nearby` through the same
+    // `WorldChar::from_record` path, while the outcome keeps its verbatim
+    // semantics: players-only `char_uniques` in body order + the NPC count
+    // (the read-only pins `main.rs:340` / `soak.rs:217` stay green).
     let mut state = in_world_state();
     let body = [
-        npc_record(8500, 1),
+        npc_record(8500, 1, 7, 9),
         pc_record(42, 12, 777, 11, 22, 3, 4),
-        npc_record(8501, 1),
+        npc_record(8501, 5, 30, 40),
     ]
     .concat();
 
@@ -791,13 +800,88 @@ fn a_login_many_npc_record_is_counted_and_skipped() {
             char_uniques: vec![42],
             npcs: 2,
         },
-        "the PC record upserts; both NPC records are counted, in body order"
+        "the PC record upserts; both NPC records are counted, in body order — \
+         players-only char_uniques, npcs = the NPC-record count (D1 preserved)"
     );
     let nearby: Vec<i32> = state.nearby().keys().copied().collect();
     assert_eq!(
         nearby,
-        vec![42],
-        "the NPC uniques (8500, 8501) never enter the nearby table"
+        vec![42, 8500, 8501],
+        "NPC uniques enter the nearby table too (D1 retention, E10 PushChar)"
+    );
+
+    // The retained NPC carries its 68-byte-head render fields
+    // (`char_info.rs:487-536` common head: uiX :502, uiY :505, kind :491,
+    // level :498).
+    let first = state.nearby().get(&8500).unwrap();
+    assert_eq!(first.x, 7, "uiX at 0x08 bits 20-29 (char_info.rs:502)");
+    assert_eq!(first.y, 9, "uiY at 0x0C bits 0-9 (char_info.rs:505)");
+    assert_eq!(first.kind, 0x2A, "uiMakeCharKind at bits 1-16 (:491)");
+    assert_eq!(first.level, 1, "uiLevel at 0x06 (:498)");
+    let second = state.nearby().get(&8501).unwrap();
+    assert_eq!(
+        (second.x, second.y, second.kind, second.level),
+        (30, 40, 0x2A, 5),
+        "the second NPC record lands its own head fields"
+    );
+}
+
+#[test]
+fn npc_entries_are_maintained_by_logout_and_move_frames() {
+    // T9.2-2 (WO-9.2.md §6): the previous skip doc's objection —
+    // "fabricate entries no later frame can maintain" — is falsified with
+    // evidence: after retention, opcode 200 moves the NPC's x/y through
+    // `ApplyTarget::Nearby` (`dispatcher.rs` `apply_char_update`) and
+    // opcode 11 removes it (`apply_logout`) — both already act on `nearby`
+    // by key (D1).
+    let mut state = in_world_state();
+    state
+        .dispatch(RESPONSE_LOGINMANY, &npc_record(8500, 3, 7, 9))
+        .unwrap();
+    assert!(
+        state.nearby().contains_key(&8500),
+        "retention first: the NPC is in the table (T9.2-1)"
+    );
+
+    // Opcode 200 moves it — the Nearby path writes x/y
+    // (`dispatcher.rs` apply_char_update: entry.x = update.x, entry.y = update.y).
+    let moved = state
+        .dispatch(
+            RESPONSE_CHARUPDATE,
+            &char_update_body(8500, 5, false, 100, 0, 0, 55, 66, 0, false, 1),
+        )
+        .unwrap();
+    assert_eq!(
+        moved,
+        DispatchOutcome::Applied {
+            char_unique: 8500,
+            target: ApplyTarget::Nearby,
+        },
+        "opcode 200 resolves an NPC entry to ApplyTarget::Nearby"
+    );
+    let entry = state.nearby().get(&8500).unwrap();
+    assert_eq!(
+        (entry.x, entry.y),
+        (55, 66),
+        "opcode 200 moved the NPC's position — a retained entry is maintainable"
+    );
+    assert_eq!(entry.life, 100, "the same frame's SetLife landed too");
+
+    // Opcode 11 removes it — `apply_logout` deletes by key.
+    let removed = state
+        .dispatch(RESPONSE_LOGOUT, &8500i32.to_le_bytes())
+        .unwrap();
+    assert_eq!(
+        removed,
+        DispatchOutcome::Removed {
+            char_unique: 8500,
+            applied: true,
+        }
+    );
+    assert!(
+        state.nearby().get(&8500).is_none(),
+        "opcode 11 removed the NPC entry — retention creates nothing \
+         logout cannot clean up"
     );
 }
 

@@ -41,13 +41,20 @@
 //! | [`camera`] | `Client.h:1071-1078`, `CommonLogic.h:837-838`, `Client.cpp:1005,4511-4527`, `Map-Client.cpp:175-188,233`, `MapCommon.cpp:751-755` |
 //! | [`draw_map`] | `mapdraw.cpp:167-271,881-936`, `Map-Layor.cpp:79-151` |
 //! | [`present`] | `Draw.cpp:1089-1154`, `Graphic.cpp:266-310` |
+//! | [`entity`] (Step 9.2) | `mapdraw.cpp:313-361` (`DrawCharInMap`, the 25-tile cull at `:326,359`), `Char-Draw.cpp:1142` (`Draw`) — geometry markers, not sprites (F-9.1-01/G4) |
 //! | [`tick`] | `main.cpp:1544-1636`, `Client-WinMain.cpp:206-219` |
 //! | `window` (Windows) | `main.cpp:849-1078`, `mainfunction.cpp:116-1695` |
+//!
+//! Step 9.2 (`WO-9.2.md` D3/D4) adds the one disclosed `crate::game`
+//! dependency in this tree: `window` and `entity` **read** the read-only
+//! snapshot type `game::entity_view` provides (P5-C3 — graphics reads,
+//! never mutates; the store's writers all live in `src/game/**`).
 
 pub mod archive;
 pub mod blit;
 pub mod camera;
 pub mod draw_map;
+pub mod entity;
 pub mod framebuffer;
 pub mod map;
 pub mod palette;

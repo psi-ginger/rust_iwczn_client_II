@@ -1,0 +1,24 @@
+   Compiling goonzu_client v0.1.0 (C:\Data\06_Client_Goonzu\rust_iwczn_client_II)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.75s
+     Running unittests src\lib.rs (target\debug\deps\goonzu_client-c0e7f20001d7119c.exe)
+
+running 1 test
+test game::dispatcher::tests::a_login_many_npc_record_is_counted_and_retained ... FAILED
+
+failures:
+
+---- game::dispatcher::tests::a_login_many_npc_record_is_counted_and_retained stdout ----
+
+thread 'game::dispatcher::tests::a_login_many_npc_record_is_counted_and_retained' (20412) panicked at src\game\dispatcher\tests.rs:807:5:
+assertion `left == right` failed: NPC uniques enter the nearby table too (D1 retention, E10 PushChar)
+  left: [42]
+ right: [42, 8500, 8501]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    game::dispatcher::tests::a_login_many_npc_record_is_counted_and_retained
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 390 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

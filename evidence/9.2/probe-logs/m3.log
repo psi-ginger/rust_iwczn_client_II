@@ -1,0 +1,24 @@
+   Compiling goonzu_client v0.1.0 (C:\Data\06_Client_Goonzu\rust_iwczn_client_II)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.71s
+     Running unittests src\lib.rs (target\debug\deps\goonzu_client-c0e7f20001d7119c.exe)
+
+running 1 test
+test graphics::entity::tests::entities_beyond_the_25_tile_window_are_culled ... FAILED
+
+failures:
+
+---- graphics::entity::tests::entities_beyond_the_25_tile_window_are_culled stdout ----
+
+thread 'graphics::entity::tests::entities_beyond_the_25_tile_window_are_culled' (22092) panicked at src\graphics\entity.rs:282:9:
+assertion `left == right` failed: distance 26 on either axis/quadrant is beyond ENTITY_VIEW_CULL (mapdraw.cpp:359)
+  left: 8
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    graphics::entity::tests::entities_beyond_the_25_tile_window_are_culled
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 390 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

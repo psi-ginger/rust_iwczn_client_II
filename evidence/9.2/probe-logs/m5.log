@@ -1,0 +1,24 @@
+   Compiling goonzu_client v0.1.0 (C:\Data\06_Client_Goonzu\rust_iwczn_client_II)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.54s
+     Running unittests src\lib.rs (target\debug\deps\goonzu_client-c0e7f20001d7119c.exe)
+
+running 1 test
+test graphics::window::tests::the_click_view_stays_in_sync_with_the_drawn_center ... FAILED
+
+failures:
+
+---- graphics::window::tests::the_click_view_stays_in_sync_with_the_drawn_center stdout ----
+
+thread 'graphics::window::tests::the_click_view_stays_in_sync_with_the_drawn_center' (13388) panicked at src\graphics\window\tests.rs:851:5:
+assertion `left == right` failed: the stored click view was re-armed to the centre the frame drew with — F-9.1-08 drift closed (D5)
+  left: (32, 32)
+ right: (41, 17)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    graphics::window::tests::the_click_view_stays_in_sync_with_the_drawn_center
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 390 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--lib`

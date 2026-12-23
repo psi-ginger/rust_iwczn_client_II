@@ -1,0 +1,12 @@
+Step 9.2 head record (WO-9.2 §9.5)
+
+branch:                step/9.2-live-entity-rendering
+sync point / baseline: 1db822a218c8a5802bd51240b6c6920c5a1189c8
+                       (= origin/main after git pull --ff-only; HEAD == origin/main == 1db822a
+                        confirmed before any edit; baseline suite 431/431 at this SHA)
+code delivery SHA:     8177359846f0c76ee8353e19a25783cc98475f60 (parent 1db822a)
+                       = feat(9.2) commit, W1-W8 only (write-guard.txt)
+docs note SHA:         (this evidence bundle + WO-9.2 §13 delivery note land in the follow-up
+                       docs commit on the same branch — a note commit cannot cite its own SHA)
+test baseline:         431 -> 439/439 (+8 = T9.2-1 rename in place + T9.2-2..T9.2-9 new)
+                       ignored 6 -> 6 unchanged (#[ignore] set byte-identical across the diff)

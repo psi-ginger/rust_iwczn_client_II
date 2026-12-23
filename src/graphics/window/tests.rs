@@ -386,3 +386,258 @@ fn enter_world_view_pins_the_render_center_and_map_size() {
          the render's literal, not derived from the inputs"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Step 9.1 tests — world map loading & camera (WO-9.1 §6: T9.1-6, T9.1-7,
+// T9.1-9). P5-C1: every byte image is produced by committed code inline —
+// no gate reads a file that is not in the repository (F-9.1-01: no real
+// `.Map` exists in the tree). P3-3: headless only — framebuffer writes,
+// no window, no DC, no Win32 object. F-07: expectations are the
+// `MapManager.cpp:687-703` / `map-save.cpp:44-118` read-write order and
+// the literal `map.h` offsets, never read back from the code under test.
+// ---------------------------------------------------------------------------
+
+use crate::graphics::map::{MapError, MapSection, MAP_HEADER_LEN};
+
+/// Serializes the gate fixture to a complete `.Map` byte image in
+/// `MapManager.cpp:687-703` read order (the independent write order is
+/// `map-save.cpp:44-118`): 176-byte `cltMapHeader` at the literal MBCS
+/// offsets (`map.h:176-194`), ID map, collision map, both layers
+/// (draw info then unique), field-object map, field-object para — and no
+/// GeoInfo tail, because the fixture's `Version` is 1 (`map.rs:386`).
+fn fixture_map_bytes() -> Vec<u8> {
+    let map = synthetic_demo_map();
+    let mut out = Vec::new();
+    // -- cltMapHeader, one field per cited offset (map.h:176-194, R3) --
+    out.extend_from_slice(&map.header.version.to_le_bytes()); // 0
+    out.extend_from_slice(&map.header.unique.to_le_bytes()); // 4
+    out.extend_from_slice(&map.header.text); // 8..136
+    out.extend_from_slice(&map.header.reserved0.to_le_bytes()); // 136
+    out.extend_from_slice(&map.header.map_xsize.to_le_bytes()); // 140
+    out.extend_from_slice(&map.header.map_ysize.to_le_bytes()); // 142
+    out.extend_from_slice(&map.header.map_type.to_le_bytes()); // 144
+    out.extend_from_slice(&map.header.tile_set1.to_le_bytes()); // 148
+    out.push(u8::from(map.header.b_weather_switch)); // 152 (1 byte, R3)
+    out.push(0); // 153 pad — SI16 needs 2-alignment (map.h:188)
+    out.extend_from_slice(&map.header.tile_set2.to_le_bytes()); // 154
+    out.extend_from_slice(&map.header.reserved); // 156..175
+    out.push(0); // 175 pad — the struct rounds to 4-byte alignment (R3)
+    assert_eq!(
+        out.len(),
+        MAP_HEADER_LEN,
+        "the serialized header is exactly cltMapHeader's 176 bytes"
+    );
+    // -- body, in MapManager.cpp:687-703 read order --
+    for cell in &map.id_map {
+        out.extend_from_slice(&cell.to_le_bytes()); // SHORT x X x Y (:689)
+    }
+    for cell in &map.coll_map {
+        out.extend_from_slice(&cell.to_le_bytes()); // SHORT x X x Y (:690)
+    }
+    for layer in &map.layers {
+        for cell in &layer.draw_info {
+            out.extend_from_slice(&cell.to_le_bytes()); // DWORD x X x Y
+        }
+        out.extend_from_slice(&layer.unique); // UI08 x X x Y
+    }
+    for cell in &map.field_object_map {
+        out.extend_from_slice(&cell.to_le_bytes()); // DWORD x X x Y (:694)
+    }
+    for cell in &map.field_object_para {
+        out.extend_from_slice(&cell.to_le_bytes()); // DWORD x X x Y (:695)
+    }
+    out
+}
+
+/// Renders one headless frame of `map` through the scene builder and the
+/// camera render loop, returning the backbuffer pixels.
+fn rendered_frame(map: MapFile) -> Vec<u16> {
+    let mut state = build_scene_with_map(map).expect("the fixture scene builds headlessly");
+    render_frame(&mut state);
+    state.fb.pixels.clone()
+}
+
+/// T9.1-6 (`WO-9.1.md` §6): committed fixture bytes → `parse_map` (via
+/// the D4 seam) → `draw_map` into a headless `Framebuffer`, and the output
+/// frame is byte-identical across two independent runs (V-G1). The parse
+/// result must equal the retained synthetic gate fixture (D3), proving the
+/// byte image exercises the real decode path rather than a shortcut.
+#[test]
+fn real_map_bytes_parse_and_reach_the_framebuffer() {
+    let bytes = fixture_map_bytes();
+    let map = load_map_bytes(&bytes)
+        .expect("committed fixture bytes parse (L12, MapManager.cpp:687-696)");
+    assert_eq!(
+        map,
+        synthetic_demo_map(),
+        "the byte image round-trips to the gate fixture — header, both SHORT \
+         maps, both layers, both field-object maps (map-save.cpp:44-118 order)"
+    );
+
+    let frame_a = rendered_frame(map.clone());
+    let frame_b = rendered_frame(map);
+    assert_eq!(
+        frame_a, frame_b,
+        "V-G1: two runs of parse_map → draw_map produce byte-identical frames"
+    );
+    assert!(
+        frame_a.iter().any(|&pixel| pixel != 0),
+        "the parsed map reaches the framebuffer — the frame is not blank \
+         (checkerboard diamonds blit real colors)"
+    );
+}
+
+/// T9.1-7 (`WO-9.1.md` §6): malformed `.Map` bytes are refused **by
+/// name** (P3-2) — never a panic, never a partial `MapFile`, hence never a
+/// partial frame: the render loop only ever sees an `Ok`.
+///
+/// Disclosed at definition time: `.Map` carries **no magic number**
+/// (`map.h:176-194` — the header starts at `Version`; `parse_map` and
+/// legacy `MapManager.cpp:687-703` both validate nothing magic-shaped),
+/// so "bad magic" cannot be a magic check. The source-faithful refusals
+/// below are what the format actually enforces: a non-map image is
+/// refused at the first section its declared sizes cannot satisfy, and a
+/// bad `Version` at the GeoInfo gate `Version >= 2` opens.
+#[test]
+fn malformed_map_bytes_are_refused_by_name() {
+    let good = fixture_map_bytes();
+
+    // 1) Truncated header: fewer than the 176 bytes cltMapHeader needs.
+    assert!(
+        matches!(
+            load_map_bytes(&good[..100]),
+            Err(MapError::Truncated {
+                section: MapSection::Header,
+                needed: 176,
+                got: 100
+            })
+        ),
+        "truncated header → Truncated{{Header, needed: 176, got: 100}} \
+         (map.rs:342, MapSection::Header names cltMapHeader)"
+    );
+
+    // 2a) "bad magic": a 176-byte non-map image of 'A' bytes declares
+    // MapXsize = MapYsize = 0x4141 (there is no magic field to check —
+    // disclosed); the ID map's 0x4141² SHORT cells cannot fit the stream,
+    // so the refusal names that section instead of panicking.
+    let garbage = vec![b'A'; MAP_HEADER_LEN];
+    assert!(
+        matches!(
+            load_map_bytes(&garbage),
+            Err(MapError::Truncated {
+                section: MapSection::IdMap,
+                ..
+            })
+        ),
+        "a non-map image → Truncated{{IdMap}} — refused by name at the first \
+         section its declared sizes cannot satisfy, no panic, no partial MapFile"
+    );
+
+    // 2b) Bad version: Version >= 2 opens the GeoInfo gate (map.rs:386);
+    // with no tail in the stream the refusal names that exact section.
+    let mut bad_version = good.clone();
+    bad_version[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(
+        matches!(
+            load_map_bytes(&bad_version),
+            Err(MapError::Truncated {
+                section: MapSection::GeoInfoDims,
+                needed: 8,
+                got: 0
+            })
+        ),
+        "Version >= 2 without a GeoInfo tail → Truncated{{GeoInfoDims, 8, 0}}"
+    );
+
+    // 3) Short layer body: header + both SHORT maps present, layer 0's
+    // draw info cut 100 bytes short of its 64x64 DWORD cells.
+    let layer0_start = MAP_HEADER_LEN + 64 * 64 * 2 /* id */ + 64 * 64 * 2 /* coll */;
+    assert!(
+        matches!(
+            load_map_bytes(&good[..layer0_start + 100]),
+            Err(MapError::Truncated {
+                section: MapSection::Layer0DrawInfo,
+                needed: 16384, // 64 x 64 DWORD cells
+                got: 100
+            })
+        ),
+        "short layer body → Truncated{{Layer0DrawInfo, 16384, 100}}"
+    );
+
+    // The same malformed images never yield a frame: a refused parse
+    // produces no MapFile, so no draw call can ever see it.
+    assert!(
+        load_map_bytes(&good[..layer0_start + 100]).is_err(),
+        "a refused map never reaches draw_map — no partial frame is possible"
+    );
+}
+
+/// T9.1-9 (`WO-9.1.md` §6): a scene built from a parsed `MapFile` draws
+/// the same frame as the retained synthetic builder (D3), reproducibly —
+/// both scenes render byte-identical frames twice in a row (V-G1
+/// determinism pin).
+///
+/// Also pins the D5 disclosure: the demo's scripted focus stays interior,
+/// so the clamp is the identity, the camera offset is `(0, 0)`, and the
+/// present crop can never leave the backbuffer on screen.
+#[test]
+fn scene_from_map_file_draws_the_same_frame_as_the_synthetic_builder() {
+    let parsed = load_map_bytes(&fixture_map_bytes()).expect("fixture bytes parse");
+    let mut from_bytes = build_scene_with_map(parsed).expect("scene from a parsed MapFile");
+    let mut from_fixture = build_scene().expect("scene from the retained synthetic builder");
+
+    render_frame(&mut from_bytes);
+    render_frame(&mut from_fixture);
+    assert_eq!(
+        from_bytes.fb.pixels, from_fixture.fb.pixels,
+        "a scene built from a parsed MapFile draws the same frame as the \
+         synthetic builder (D3 — the fixture was moved, not changed)"
+    );
+
+    // Determinism: a second frame from each scene is byte-identical to
+    // its first (render_frame is pure framebuffer writes, no frame counter).
+    let first_from_bytes = from_bytes.fb.pixels.clone();
+    let first_from_fixture = from_fixture.fb.pixels.clone();
+    render_frame(&mut from_bytes);
+    render_frame(&mut from_fixture);
+    assert_eq!(
+        from_bytes.fb.pixels, first_from_bytes,
+        "run 2 of the parsed-MapFile scene is byte-identical (V-G1)"
+    );
+    assert_eq!(
+        from_fixture.fb.pixels, first_from_fixture,
+        "run 2 of the synthetic-builder scene is byte-identical (V-G1)"
+    );
+
+    // D5 disclosure, asserted: the scripted path stays inside
+    // [half, map - half] = [14, 50] (Client.cpp:3206-3208 half 14 on a
+    // 64-tile axis), so clamp is the identity, the offset is (0, 0), and
+    // state.crop equals the legacy zero-camera crop for every frame the
+    // demo can reach.
+    let geometry = ScreenMode::Mode800x600.backbuffer(false);
+    let mut state = build_scene().expect("scene");
+    for frame in 0..500 {
+        let focus = scripted_focus(frame);
+        state.focus = focus;
+        render_frame(&mut state);
+        let center = clamp_view_center(focus, (64, 64), &geometry)
+            .expect("the 64x64 gate map holds a half-14 view");
+        assert_eq!(
+            center, focus,
+            "frame {frame}: the scripted focus {focus:?} is interior — the \
+             clamp (Map-Client.cpp:233) is the identity"
+        );
+        assert_eq!(
+            camera_offset(focus, center, (64, 64), &geometry),
+            Ok((0, 0)),
+            "frame {frame}: interior focus ⇒ zero camera offset (T9.1-1), so \
+             the present crop stays the legacy in-bounds crop"
+        );
+        assert_eq!(
+            state.crop,
+            present_crop(&state.geometry),
+            "frame {frame}: crop_never_reaches_past_the_backbuffer holds on \
+             screen — the camera moves the drawn centre, not the crop origin"
+        );
+    }
+}

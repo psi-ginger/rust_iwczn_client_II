@@ -1,0 +1,41 @@
+﻿Step 9.1 - write guard (WO-9.1 §5) + cross-checks - abe9912 -> e52f08c, branch step/9.1-world-map-camera
+
+== changed files (name-only, abe9912..e52f08c) ==
+src/graphics/camera.rs
+src/graphics/mod.rs
+src/graphics/present.rs
+src/graphics/window.rs
+src/graphics/window/tests.rs
+
+== write-guard whitelist (§5) - every changed path must be W1..W7 ==
+  W1 src/graphics/camera.rs (new): PRESENT
+  W2 src/graphics/camera/tests.rs (optional): absent - camera tests are inline in camera.rs
+  W3 src/graphics/mod.rs (module registration + module-map row): PRESENT
+  W4 src/graphics/present.rs (D1 only): PRESENT
+  W5 src/graphics/window.rs + src/graphics/window/tests.rs (D3/D4/D5): PRESENT
+  W6 evidence/9.1/**: PRESENT (untracked until the note commit)
+  W7 docs/agents/WO-9.1.md (delivery note): PRESENT (note commit)
+
+== FORBIDDEN set - read-only paths, all must be EMPTY ==
+  src/client : empty
+  src/game : empty
+  src/input : empty
+  src/lib.rs : empty
+  src/main.rs : empty
+  src/graphics/screen.rs : empty
+  src/graphics/map.rs : empty
+  src/graphics/draw_map.rs : empty
+  tests : empty
+  Cargo.toml : empty
+  Cargo.lock : empty
+  TASK_MATRIX.md : empty
+  CONTRIBUTING.md : empty
+  CONTRIBUTING_PHASE5.md : empty
+  GoonZu_Source : empty
+
+== untracked files at delivery (git status --porcelain) ==
+?? evidence/9.1/
+
+== transient §7 probes restored (M4 screen.rs, M5 map.rs) ==
+  git diff abe9912..e52f08c -- src/graphics/screen.rs src/graphics/map.rs: empty (probes restored byte-identical)
+  post-probe porcelain: ?? evidence/9.1/ only

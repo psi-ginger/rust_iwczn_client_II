@@ -1,0 +1,2 @@
+﻿abe991243bd807e1ba9cadf301a9d4b09381e7a8
+step/9.1-world-map-camera

@@ -9,6 +9,10 @@
 
 use super::*;
 use crate::client::commands::channel;
+use crate::game::entity_view::{EntitySnapshot, EntityView};
+use crate::graphics::entity::{ENTITY_COLOR_LOCAL, ENTITY_COLOR_OTHER};
+use crate::graphics::screen::draw_center_xy;
+use crate::input::screen::screen_to_tile;
 use crate::input::MapView;
 use std::time::{Duration, Instant};
 
@@ -316,13 +320,15 @@ async fn every_composed_event_enqueues_within_the_16ms_frame_budget() {
     );
 }
 
-/// T58 — E47 (WO-8.4 §9): `enter_world_view` pins the view to what the
-/// render draws — the 800x600 backbuffer rect `(0,0,959,679)` (hand from
-/// `Client.cpp:3206-3208`, `screen.rs:129-138`), the center `(32, 32)`
-/// (the `draw_map(…, 32, 32, …)` literal, `window.rs:440-445`), and the
-/// demo map's header `(64, 64)` (`build_scene`, `window.rs:624-629`) —
-/// plus purity: a constructor with no state and no Win32, so degenerate
-/// inputs pass through verbatim with only the center fixed.
+/// T58 — E47 (WO-8.4 §9, **re-scoped by WO-9.2.md D5.2**, Owner-authorized
+/// with this PO): `enter_world_view` pins the view to what the render
+/// draws — the 800x600 backbuffer rect `(0,0,959,679)` (hand from
+/// `Client.cpp:3206-3208`, `screen.rs:129-138`) and the demo map's header
+/// `(64, 64)` (`build_scene`) — plus purity: a constructor with no state
+/// and no Win32. The centre is an **argument** now (F-9.1-08 resolved): the
+/// contract changed from "center is the literal `(32, 32)`" to "the
+/// supplied centre passes through verbatim", asserted here with a
+/// non-`(32, 32)` centre.
 #[test]
 fn enter_world_view_pins_the_render_center_and_map_size() {
     let screen = ScreenMode::Mode800x600.backbuffer(false).screen_rect();
@@ -338,7 +344,7 @@ fn enter_world_view_pins_the_render_center_and_map_size() {
     );
 
     assert_eq!(
-        enter_world_view(screen, (64, 64)),
+        enter_world_view(screen, (64, 64), (41, 17)),
         MapView {
             screen: ScreenRect {
                 left: 0,
@@ -346,22 +352,21 @@ fn enter_world_view_pins_the_render_center_and_map_size() {
                 right: 959,
                 bottom: 679,
             },
-            center: (32, 32),
+            center: (41, 17),
             map_size: (64, 64),
         },
-        "E47: the view is the render's rect + draw_map's center + the demo \
-         map's header — clicks decode against exactly what is on screen"
+        "D5.2: the supplied centre — a non-(32, 32) one — passes through \
+         verbatim: clicks decode against exactly the centre the render drew"
     );
 
     // Purity: same inputs, same view — no state, no side effect.
     assert_eq!(
-        enter_world_view(screen, (64, 64)),
-        enter_world_view(screen, (64, 64)),
+        enter_world_view(screen, (64, 64), (41, 17)),
+        enter_world_view(screen, (64, 64), (41, 17)),
         "E47: enter_world_view is pure — repeated calls are identical"
     );
 
-    // Degenerate inputs pass through verbatim; only the center is fixed
-    // (it is the render's own literal, D27).
+    // Degenerate inputs pass through verbatim, centre included.
     assert_eq!(
         enter_world_view(
             ScreenRect {
@@ -371,6 +376,7 @@ fn enter_world_view_pins_the_render_center_and_map_size() {
                 bottom: 0,
             },
             (0, 0),
+            (0, 0),
         ),
         MapView {
             screen: ScreenRect {
@@ -379,11 +385,11 @@ fn enter_world_view_pins_the_render_center_and_map_size() {
                 right: 0,
                 bottom: 0,
             },
-            center: (32, 32),
+            center: (0, 0),
             map_size: (0, 0),
         },
-        "E47: screen/map_size pass through verbatim — center (32, 32) is \
-         the render's literal, not derived from the inputs"
+        "E47/D5.2: screen, map_size and centre all pass through verbatim \
+         — nothing is derived or rewritten"
     );
 }
 
@@ -640,4 +646,254 @@ fn scene_from_map_file_draws_the_same_frame_as_the_synthetic_builder() {
              screen — the camera moves the drawn centre, not the crop origin"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Step 9.2 tests — live entity rendering (WO-9.2.md §6: T9.2-7, T9.2-8,
+// T9.2-9). P3-3: headless only — `render_frame` is framebuffer writes, no
+// window, no DC, no Win32 object (D6). F-07: every golden below is hand
+// computed from the cited layout (the 960x680 mid = (480, 340); the tile
+// step = (±40, ±20) px, `mapdraw.cpp:39-49`), never read back from the
+// code under test.
+// ---------------------------------------------------------------------------
+
+/// The local-avatar snapshot T9.2-7/T9.2-9 drive `render_frame` with: the
+/// local character at tile `(41, 17)` — interior of the 64x64 gate map's
+/// clamp bounds `[14, 50]`, so the clamp is the identity and the marker
+/// goldens hold (`Client.cpp:3206-3208`, half 14).
+fn local_snapshot(x: i32, y: i32) -> EntitySnapshot {
+    EntitySnapshot {
+        local_unique: 7,
+        local: Some(EntityView {
+            char_unique: 7,
+            x,
+            y,
+            kind: 1,
+            level: 10,
+            life: 500,
+        }),
+        nearby: vec![],
+    }
+}
+
+/// T9.2-7 (`WO-9.2.md` §6): with `entities = Some(snapshot)` at local tile
+/// `(41, 17)`, `render_frame` makes that tile the camera focus, the local
+/// marker lands on the screen centre (hand golden (480, 340)), the frame is
+/// byte-identical across two independent runs (V-G1), and a snapshot with
+/// `local: None` leaves `focus` on the scripted value (D4).
+#[test]
+fn the_local_character_tile_becomes_the_camera_focus() {
+    // Base frame first: with no snapshot there is no entity pass, hence no
+    // marker-colour pixel anywhere — the marker assertion below is a real
+    // delta, not a coincidence with the checkerboard/sprite palette.
+    let mut base = build_scene().expect("scene");
+    let base_view = render_frame(&mut base);
+    assert_eq!(
+        base_view,
+        (32, 32),
+        "the builder's historical centre draws untouched (focus: (32, 32), \
+         clamp identity on the gate map)"
+    );
+    assert!(
+        base.fb
+            .pixels
+            .iter()
+            .all(|&p| p != ENTITY_COLOR_LOCAL && p != ENTITY_COLOR_OTHER),
+        "a marker-free base frame: neither marker colour occurs before the \
+         entity pass (checkerboard 0x2324/0x5CFB, sprite 0xE4C9, clear 0)"
+    );
+
+    let snapshot = local_snapshot(41, 17);
+    let mut state = build_scene().expect("scene");
+    state.entities = Some(snapshot.clone());
+    let view_center = render_frame(&mut state);
+
+    assert_eq!(
+        state.focus,
+        (41, 17),
+        "the snapshot's local tile became the camera focus (D4) — the \
+         clamp is the identity on this interior tile (Map-Client.cpp:233)"
+    );
+    assert_eq!(
+        view_center,
+        (41, 17),
+        "render_frame returns the view centre it drew with (D4)"
+    );
+    assert_eq!(
+        state.fb.get_pixel(480, 340),
+        Some(ENTITY_COLOR_LOCAL),
+        "the local marker lands on the screen centre — hand golden: mid \
+         (960/2, 680/2) = (480, 340), tile step (40, 20) per axis \
+         (mapdraw.cpp:39-49), the local tile IS the centre tile"
+    );
+    let with_marker = state.fb.pixels.clone();
+    let marker_pixels = with_marker
+        .iter()
+        .filter(|&&p| p == ENTITY_COLOR_LOCAL)
+        .count();
+    assert_eq!(
+        marker_pixels, 25,
+        "exactly one 5x5 marker over the marker-free base frame"
+    );
+
+    // V-G1: a second, independently built scene with the same snapshot
+    // draws the identical frame.
+    let mut twin = build_scene().expect("scene");
+    twin.entities = Some(snapshot);
+    render_frame(&mut twin);
+    assert_eq!(
+        twin.fb.pixels, with_marker,
+        "two runs of the same snapshot are byte-identical (V-G1)"
+    );
+
+    // local: None → focus is whatever the scripted path supplied.
+    let mut no_local = build_scene().expect("scene");
+    no_local.focus = scripted_focus(7);
+    no_local.entities = Some(EntitySnapshot {
+        local_unique: 7,
+        local: None,
+        nearby: vec![],
+    });
+    render_frame(&mut no_local);
+    assert_eq!(
+        no_local.focus,
+        scripted_focus(7),
+        "a snapshot with local: None leaves focus on the scripted value"
+    );
+}
+
+/// T9.2-8 (`WO-9.2.md` §6): `entities: None` — every existing scene
+/// builder's state — renders exactly as 9.1: the scripted focus stands,
+/// no entity pass runs (zero marker-colour pixels), and the backbuffer is
+/// byte-identical to the 9.1 output for the same frame inputs (the
+/// unchanged T9.1 suite pins that output; this pins the equivalence on
+/// this side of the change). Anchor: `window.rs` `scripted_focus`, T9.1-9.
+#[test]
+fn an_absent_snapshot_falls_back_to_the_scripted_focus() {
+    let mut state = build_scene().expect("scene");
+    assert!(
+        state.entities.is_none(),
+        "every scene builder constructs the state with entities: None (D4)"
+    );
+
+    // The scripted focus the 9.1 demo path would have set stands: render
+    // does not touch it, and the camera follows it.
+    state.focus = scripted_focus(42);
+    let view_center = render_frame(&mut state);
+    assert_eq!(
+        state.focus,
+        scripted_focus(42),
+        "no snapshot → the caller-supplied (scripted) focus is untouched"
+    );
+    assert_eq!(
+        view_center,
+        clamp_view_center(scripted_focus(42), (64, 64), &state.geometry)
+            .expect("the scripted focus is interior on the gate map"),
+        "the drawn centre is the scripted focus clamped — the 9.1 camera \
+         path (Map-Client.cpp:233)"
+    );
+    assert!(
+        state
+            .fb
+            .pixels
+            .iter()
+            .all(|&p| p != ENTITY_COLOR_LOCAL && p != ENTITY_COLOR_OTHER),
+        "entities: None means no entity pass — not one marker-colour pixel"
+    );
+
+    // Byte-identical to the 9.1 output for the same frame inputs: a
+    // freshly built scene with the same focus draws the same frame (the
+    // T9.1 suite, unchanged, pins the 9.1 side of this equality).
+    let mut twin = build_scene().expect("scene");
+    twin.focus = scripted_focus(42);
+    render_frame(&mut twin);
+    assert_eq!(
+        twin.fb.pixels, state.fb.pixels,
+        "absent snapshot ⇒ byte-identical frames across runs (V-G1) — the \
+         9.1 output for the same frame inputs is preserved"
+    );
+}
+
+/// T9.2-9 (`WO-9.2.md` §6): an armed feed's view tracks the centre the
+/// frame actually drew (re-armed by `render_frame` when it moves), a click
+/// on a drawn tile decodes back to that tile for a sweep of live centres
+/// (V-G2 fixed point through `screen_to_tile`), and a pre-world feed
+/// (`view: None`) is **not** armed by `render_frame` — 8.4's D24 trigger
+/// discipline preserved. Anchor: `window.rs` `render_frame` (D5),
+/// `feed.rs:64-67`, `intent.rs:60`.
+#[test]
+fn the_click_view_stays_in_sync_with_the_drawn_center() {
+    let screen = ScreenMode::Mode800x600.backbuffer(false).screen_rect();
+    let map_size = (64, 64);
+
+    // Armed feed (the WM_ENTER_WORLD stand-in arms at the historical
+    // centre), then the focus moves to the local tile (41, 17).
+    let mut state = build_scene().expect("scene");
+    let (sender, _receiver) = channel();
+    let mut feed = InputFeed::new(sender);
+    feed.enter_world(enter_world_view(screen, map_size, (32, 32)));
+    state.input = Some(feed);
+    state.entities = Some(local_snapshot(41, 17));
+
+    let view_center = render_frame(&mut state);
+    assert_eq!(
+        view_center,
+        (41, 17),
+        "the live focus drew from the local tile (T9.2-7's premise)"
+    );
+    let stored = state
+        .input
+        .as_ref()
+        .expect("the feed is still there")
+        .ui()
+        .view
+        .expect("an armed feed keeps its view");
+    assert_eq!(
+        stored.center, view_center,
+        "the stored click view was re-armed to the centre the frame drew \
+         with — F-9.1-08 drift closed (D5)"
+    );
+    assert_eq!(
+        stored.screen, screen,
+        "the re-armed view keeps the render's rect and map (D27 inputs)"
+    );
+    assert_eq!(stored.map_size, map_size);
+
+    // A click on a drawn tile decodes back to that tile, for a sweep of
+    // live centres (hand goldens: round trip through the pinned identity,
+    // T12) — the centre the feed stores is the one the decode uses.
+    for center in [(41, 17), (33, 20), (50, 44), (20, 20), (32, 32)] {
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1), (2, -3)] {
+            let tile = (center.0 + dx, center.1 + dy);
+            assert!(tile.0 >= 0 && tile.1 >= 0, "sweep tiles stay >= 0");
+            let (px, py) = draw_center_xy(center.0, center.1, tile.0, tile.1, &screen);
+            assert_eq!(
+                screen_to_tile(px, py, center, &screen),
+                tile,
+                "center {center:?}: the drawn pixel of tile {tile:?} decodes \
+                 back to it (V-G2 fixed point)"
+            );
+        }
+    }
+
+    // Pre-world (8.4 D24): a feed that was never through WM_ENTER_WORLD
+    // has view: None, and render_frame must leave it that way even though
+    // the focus moved.
+    let mut pre_world = build_scene().expect("scene");
+    let (sender, _receiver) = channel();
+    pre_world.input = Some(InputFeed::new(sender));
+    pre_world.entities = Some(local_snapshot(41, 17));
+    let moved = render_frame(&mut pre_world);
+    assert_eq!(moved, (41, 17), "the frame still drew from the live focus");
+    assert!(
+        pre_world
+            .input
+            .as_ref()
+            .expect("the feed is there")
+            .ui()
+            .view
+            .is_none(),
+        "a pre-world feed (view: None) is NOT armed by render_frame — the \
+         8.4 D24 one-shot trigger discipline is preserved"
+    );
 }

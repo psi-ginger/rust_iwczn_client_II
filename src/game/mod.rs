@@ -22,10 +22,15 @@
 //! - Step 7 (WO §4a): [`action`], the outbound in-world action encoders —
 //!   orders, chat and system requests in the modern lean payloads (§8),
 //!   byte-pinned to the pre-computed §8.3 goldens.
+//! - Step 9.2 (`WO-9.2.md` D2): [`entity_view`], the read-only live
+//!   binding — a pure `DispatcherState` projection plus the process-global
+//!   store the render loop reads (P5-C3: entity truth stays in
+//!   `src/game/**`).
 
 pub mod action;
 pub mod char_info;
 pub mod dispatcher;
+pub mod entity_view;
 pub mod entry;
 pub mod login;
 pub mod world_entry;

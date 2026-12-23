@@ -40,6 +40,12 @@
 //!   `InputFeed` while delivering the window handle over a ready channel
 //!   before the pump starts (D25) — [`run_demo`] is its headless
 //!   delegate, behavior unchanged.
+//! - **Step 9.2 (`WO-9.2.md` D4/D5)**: `render_and_present` reads the
+//!   read-only entity store once per frame (`game::entity_view`, the one
+//!   disclosed `crate::game` read), `render_frame` drives the focus from
+//!   a snapshot's local tile, draws the [`super::entity`] marker pass over
+//!   map + overlay, and re-arms the feed's view to the centre it drew —
+//!   closing F-9.1-08 (click decode vs. drawn centre).
 //! - **Message pump**: `Win32Queue` adapts the Win32 queue to
 //!   [`super::tick::MessageQueue`] - one `peek + take + translate + dispatch` per
 //!   drain iteration, `WM_QUIT` reported as [`TickMessage::Quit`]
@@ -62,6 +68,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
+use crate::game::entity_view::{entity_view, EntitySnapshot};
 use crate::input::{InputEvent, InputFeed, MapView};
 
 use super::blit;
@@ -399,9 +406,17 @@ struct WindowState {
     pal: TPal,
     map: MapFile,
     /// Step 9.1 (D5): the focus tile the camera follows — an explicit
-    /// argument of the render loop, not a live `CharClient` read (that is
-    /// 9.2, F-9.1-03). The demo fills it from [`scripted_focus`].
+    /// argument of the render loop. Step 9.2 (D4, F-9.1-03 resolved):
+    /// `render_frame` re-derives it from [`WindowState::entities`]' local
+    /// tile every frame when a snapshot carries one; otherwise the caller
+    /// keeps supplying it (the demo fills it from [`scripted_focus`], the
+    /// 9.1 tests set it directly).
     focus: (i32, i32),
+    /// Step 9.2 (D4): the live entity snapshot this frame draws — read from
+    /// the process-global store once per frame by [`render_and_present`],
+    /// `None` in every scene builder so an absent snapshot renders exactly
+    /// as 9.1 (T9.2-8). `graphics` only ever reads this (P5-C3).
+    entities: Option<EntitySnapshot>,
     tiles: DemoTileset,
     /// Step 8.3 (D19/D21): the input half of the pump thread. `None` in the
     /// 7.2 demo — no session exists, so the `window_proc` input arm is wired
@@ -447,7 +462,8 @@ impl MessageQueue for Win32Queue {
 
 /// Builds one demo frame into `state.fb` (the per-tick render of the
 /// legacy `GameDrawUpdateScreen`, `Draw.cpp:959`): clear, tile-map draw
-/// **through the camera**, overlay blit.
+/// **through the camera**, overlay blit, entity pass, feed re-arm — and
+/// returns the `view_center` it drew with (Step 9.2, D4).
 ///
 /// Step 9.1 (D3/D5): the map drawn is `state.map` (supplied, not
 /// hand-built), the draw centre is the focus tile clamped to
@@ -456,11 +472,42 @@ impl MessageQueue for Win32Queue {
 /// (`present_crop_at`, `Draw.cpp:1149` `MAP_TILE_XSIZE + GetScreenRX()`).
 /// Pure framebuffer writes — no present, no Win32 call — so a gate test
 /// can drive it headlessly (D6).
-fn render_frame(state: &mut WindowState) {
+///
+/// Step 9.2 (D4): when `state.entities` carries a local avatar, its tile
+/// **is** the focus (`state.focus = (local.x, local.y)` before the clamp);
+/// with no local avatar — or no snapshot at all — the caller-supplied
+/// focus stands untouched, which is byte-for-byte the 9.1 path (the demo's
+/// [`scripted_focus`] ran in [`render_and_present`], every 9.1 test set
+/// `focus` itself; T9.2-8 pins the absent-snapshot equivalence).
+///
+/// Step 9.2 (D3): the entity pass runs **after** the overlay (disclosed
+/// deviation — the WO fixes the primitives, not the layer order): the
+/// demo sprite covers the screen centre, so markers drawn before it would
+/// be buried under it, and legacy draws characters after the map layer
+/// anyway (`Draw.cpp:925-940`, `Char-Draw.cpp:1142`).
+///
+/// Step 9.2 (D5): whenever the drawn centre differs from the stored click
+/// view's centre, the feed is re-armed with the new one — but **only** a
+/// feed that already has a view (the `view.is_some()` guard preserves 8.4's
+/// D24 pre-world discipline: a headless feed is armed solely by
+/// `WM_ENTER_WORLD`). Single-writer holds: this runs on the pump thread,
+/// the same thread `window_proc` arms on.
+fn render_frame(state: &mut WindowState) -> (i32, i32) {
     // Backbuffer + clip = the legacy per-frame reset
     // (Client.cpp:5718: SetClipArea(0, 0, xsize-1, ysize-1)).
     let clip = ClipArea::new(0, 0, state.geometry.xsize - 1, state.geometry.ysize - 1);
     state.fb.clear(0x0000);
+
+    // Step 9.2 (D4): live focus — the snapshot's local tile wins when one
+    // exists; otherwise the caller's focus (scripted or test-supplied)
+    // stands, exactly as in 9.1.
+    if let Some(local) = state
+        .entities
+        .as_ref()
+        .and_then(|snapshot| snapshot.local.as_ref())
+    {
+        state.focus = (local.x, local.y);
+    }
 
     // The camera: focus tile -> clamped view centre (L11) -> dot offset
     // (L5/L9). Both refusals degrade to the legacy behaviour rather than
@@ -476,6 +523,21 @@ fn render_frame(state: &mut WindowState) {
     let (rx, ry) = camera_offset(state.focus, view_center, map_size, &state.geometry)
         .unwrap_or((SCREEN_RX, SCREEN_RY));
     state.crop = present_crop_at(&state.geometry, rx, ry);
+
+    // Step 9.2 (D5): keep the click view on the centre this frame draws —
+    // the F-9.1-08 drift can no longer accumulate (re-arm only when it
+    // actually moved; `view: None` stays unarmed, 8.4 D24).
+    if let Some(feed) = state.input.as_mut() {
+        if let Some(view) = feed.ui().view {
+            if view.center != view_center {
+                feed.enter_world(enter_world_view(
+                    state.geometry.screen_rect(),
+                    map_size,
+                    view_center,
+                ));
+            }
+        }
+    }
 
     // 1) Map first - legacy order `GameDraw()` runs `GameDrawMap()` before
     // any sprite/interface layer (Draw.cpp:925-940). Near-edge clear
@@ -507,6 +569,14 @@ fn render_frame(state: &mut WindowState) {
     let oy = state.crop.src_y + (state.crop.height - sh) / 2;
     let table = blit::active_color_table(&state.overlay, &state.pal);
     let _ = blit::put_spr(&mut state.fb, &clip, &state.overlay.image, ox, oy, table);
+
+    // 3) Step 9.2 (D3): entity markers over map + overlay — after the
+    // overlay by design (see fn doc), absent snapshot = no pass at all.
+    if let Some(snapshot) = state.entities.as_ref() {
+        let _ = super::entity::draw_entities(&mut state.fb, &clip, snapshot, view_center, &screen);
+    }
+
+    view_center
 }
 
 /// Step 9.1 (D5): the demo's scripted focus-tile path — a slow interior
@@ -515,8 +585,10 @@ fn render_frame(state: &mut WindowState) {
 /// Staying interior is deliberate and disclosed: the view centre then
 /// equals the focus tile, so `(rx, ry) == (0, 0)` and the present crop
 /// never leaves the backbuffer (`crop_never_reaches_past_the_backbuffer`
-/// remains true by construction on screen). Live sourcing from
-/// `CharClient` is 9.2 (F-9.1-03).
+/// remains true by construction on screen). Step 9.2 (D4) delivered the
+/// live half: `render_frame` replaces this value with the snapshot's local
+/// tile whenever the store carries one — this path is now the fallback
+/// (absent snapshot / no local avatar, T9.2-8).
 fn scripted_focus(frame: u64) -> (i32, i32) {
     let step = ((frame / 25) % 25) as i32;
     (20 + step, 20 + (step * 2) % 25)
@@ -524,6 +596,10 @@ fn scripted_focus(frame: u64) -> (i32, i32) {
 
 /// Builds one demo frame into `state.fb` and presents it (the per-tick
 /// render of the legacy `GameDrawUpdateScreen`, `Draw.cpp:959`).
+///
+/// Step 9.2 (D4): reads the process-global entity store **once per frame**
+/// into [`WindowState::entities`] before drawing — `None` falls through to
+/// the scripted focus exactly as 9.1 (T9.2-8).
 ///
 /// # Safety
 ///
@@ -534,8 +610,11 @@ unsafe fn render_and_present(state_ptr: *mut WindowState) {
     let state = &mut *state_ptr;
     state.frame = state.frame.wrapping_add(1);
     // Step 9.1 (D5): the demo supplies the focus tile from its scripted
-    // path before the frame is drawn through the camera.
+    // path before the frame is drawn through the camera. Step 9.2 (D4):
+    // the store read overwrites `entities` every frame; `render_frame`
+    // re-derives `focus` from a snapshot's local tile when one exists.
     state.focus = scripted_focus(state.frame);
+    state.entities = entity_view();
     render_frame(state);
     present_now(state_ptr);
 }
@@ -614,13 +693,18 @@ extern "system" fn window_proc(hwnd: isize, msg: u32, w_param: usize, l_param: i
                 if !state.is_null() {
                     let state = &mut *state;
                     if let Some(feed) = state.input.as_mut() {
-                        let view = enter_world_view(
-                            state.geometry.screen_rect(),
-                            (
-                                i32::from(state.map.header.map_xsize),
-                                i32::from(state.map.header.map_ysize),
-                            ),
+                        // Step 9.2 (D5): the arm passes the centre the
+                        // render actually uses — the focus tile clamped
+                        // (`clamp_view_center`) — so the first click
+                        // already decodes against the drawn centre;
+                        // `render_frame` re-arms on every later move.
+                        let map_size = (
+                            i32::from(state.map.header.map_xsize),
+                            i32::from(state.map.header.map_ysize),
                         );
+                        let center = clamp_view_center(state.focus, map_size, &state.geometry)
+                            .unwrap_or(state.focus);
+                        let view = enter_world_view(state.geometry.screen_rect(), map_size, center);
                         feed.enter_world(view); // D20 mechanism, live trigger (D24)
                     }
                 }
@@ -727,6 +811,9 @@ fn build_scene_with_map(map: MapFile) -> Result<WindowState, String> {
         // D5: the camera starts on the render's historical centre; the
         // demo's scripted path takes over on the first frame.
         focus: (32, 32),
+        // Step 9.2 (D4): no snapshot in any builder — the store read lives
+        // in `render_and_present`, so a headless scene renders as 9.1.
+        entities: None,
         tiles,
         input: None,
     })
@@ -838,22 +925,21 @@ pub fn close_demo() {
 /// Step 8.4 (WO-8.4 D27): the composition view, built only from
 /// render-derived inputs — the exact rect [`render_frame`] draws
 /// through (`screen_rect()`, `screen.rs:129-138`), the map actually on
-/// screen (`build_scene`'s header, `map_xsize: 64`), and the historical
-/// render centre literal `(32, 32)` (T58 pins it; before 9.1 the render
-/// used that literal too). Pure: no state, no Win32 (T58 pins it).
-/// Stated divergences (D27): the center does not follow the player
-/// (legacy `Client.cpp:4336`) and the live map's true dimensions never
-/// reach the client — this is the *rendered* demo map's. **9.1
-/// disclosure:** the drawn centre now follows the focus tile
-/// ([`clamp_view_center`], D5) while this composed input view keeps the
-/// `(32, 32)` literal, so `screen_to_tile` lags the drawn centre by the
-/// focus step while the scripted path is away from `(32, 32)` — re-syncing
-/// input with the moving camera is 9.2's live wiring (F-9.1-03), and
-/// changing this contract would edit T58's pinned assertions.
-fn enter_world_view(screen: ScreenRect, map_size: (i32, i32)) -> MapView {
+/// screen (`build_scene`'s header, `map_xsize: 64`), and **the centre the
+/// caller passes** (Step 9.2 D5: the clamped view centre the render used —
+/// no more `(32, 32)` literal; F-9.1-08 resolved, T58 re-scoped to pin the
+/// pass-through). Pure: no state, no Win32 (T58 pins it).
+/// Stated divergences (D27) that remain: the live map's true dimensions
+/// never reach the client — this is the *rendered* demo map's. The 9.1
+/// disclosure (drawn centre follows the focus while input kept the
+/// `(32, 32)` literal, so `screen_to_tile` lagged) is closed by D5: both
+/// call sites — the `WM_ENTER_WORLD` arm and `render_frame`'s per-frame
+/// re-arm — pass the centre the frame actually drew, so a click on a drawn
+/// tile decodes back to that tile (T9.2-9).
+fn enter_world_view(screen: ScreenRect, map_size: (i32, i32), center: (i32, i32)) -> MapView {
     MapView {
         screen,
-        center: (32, 32),
+        center,
         map_size,
     }
 }

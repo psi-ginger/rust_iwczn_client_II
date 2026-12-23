@@ -1,0 +1,24 @@
+   Compiling goonzu_client v0.1.0 (C:\Data\06_Client_Goonzu\rust_iwczn_client_II)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.55s
+     Running unittests src\lib.rs (target\debug\deps\goonzu_client-c0e7f20001d7119c.exe)
+
+running 1 test
+test game::entity_view::tests::the_entity_snapshot_projects_dispatcher_state_without_mutating_it ... FAILED
+
+failures:
+
+---- game::entity_view::tests::the_entity_snapshot_projects_dispatcher_state_without_mutating_it stdout ----
+
+thread 'game::entity_view::tests::the_entity_snapshot_projects_dispatcher_state_without_mutating_it' (29572) panicked at src\game\entity_view.rs:272:9:
+assertion `left == right` failed: hand-built expectation: local from CharClient.x/y (world_entry.rs:610-612), nearby sorted by char_unique (BTreeMap key order)
+  left: EntitySnapshot { local_unique: 7, local: Some(EntityView { char_unique: 7, x: 10, y: 20, kind: 1, level: 10, life: 500 }), nearby: [EntityView { char_unique: 8499, x: 13, y: 11, kind: 42, level: 5, life: 0 }, EntityView { char_unique: 8500, x: 9, y: 7, kind: 42, level: 3, life: 0 }] }
+ right: EntitySnapshot { local_unique: 7, local: Some(EntityView { char_unique: 7, x: 10, y: 20, kind: 1, level: 10, life: 500 }), nearby: [EntityView { char_unique: 8499, x: 11, y: 13, kind: 42, level: 5, life: 0 }, EntityView { char_unique: 8500, x: 7, y: 9, kind: 42, level: 3, life: 0 }] }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    game::entity_view::tests::the_entity_snapshot_projects_dispatcher_state_without_mutating_it
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 390 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

@@ -1,0 +1,24 @@
+   Compiling goonzu_client v0.1.0 (C:\Data\06_Client_Goonzu\rust_iwczn_client_II)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.60s
+     Running unittests src\lib.rs (target\debug\deps\goonzu_client-c0e7f20001d7119c.exe)
+
+running 1 test
+test game::entity_view::tests::published_snapshots_round_trip_through_the_read_only_store ... FAILED
+
+failures:
+
+---- game::entity_view::tests::published_snapshots_round_trip_through_the_read_only_store stdout ----
+
+thread 'game::entity_view::tests::published_snapshots_round_trip_through_the_read_only_store' (20948) panicked at src\game\entity_view.rs:346:9:
+assertion `left == right` failed: a dispatch publishes exactly entity_snapshot() — round trip, field for field
+  left: None
+ right: Some(EntitySnapshot { local_unique: 7, local: Some(EntityView { char_unique: 7, x: 10, y: 20, kind: 1, level: 10, life: 500 }), nearby: [EntityView { char_unique: 8500, x: 7, y: 9, kind: 42, level: 1, life: 0 }, EntityView { char_unique: 8501, x: 30, y: 40, kind: 42, level: 2, life: 0 }] })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    game::entity_view::tests::published_snapshots_round_trip_through_the_read_only_store
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 390 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

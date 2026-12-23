@@ -1,0 +1,47 @@
+Step 9.2 - write guard (WO-9.2 §5) + cross-checks - 1db822a218c8a5802bd51240b6c6920c5a1189c8 -> 8177359846f0c76ee8353e19a25783cc98475f60, branch step/9.2-live-entity-rendering
+
+== changed files (name-only, 1db822a218c8a5802bd51240b6c6920c5a1189c8..8177359846f0c76ee8353e19a25783cc98475f60) ==
+src/game/dispatcher.rs
+src/game/dispatcher/tests.rs
+src/game/entity_view.rs
+src/game/mod.rs
+src/graphics/entity.rs
+src/graphics/mod.rs
+src/graphics/window.rs
+src/graphics/window/tests.rs
+
+== write-guard whitelist (§5) - every changed path must be W1..W10 ==
+  W1 src/game/entity_view.rs (new): PRESENT
+  W2 src/game/dispatcher.rs (D1 retention + store calls + my_char_unique accessor): PRESENT
+  W3 src/game/mod.rs (pub mod entity_view + doc bullet): PRESENT
+  W4 src/game/dispatcher/tests.rs (T9.2-1 re-scope, T9.2-2): PRESENT
+  W5 src/graphics/entity.rs (new): PRESENT
+  W6 src/graphics/mod.rs (pub mod entity + module-map row): PRESENT
+  W7 src/graphics/window.rs (D4/D5): PRESENT
+  W8 src/graphics/window/tests.rs (T9.2-7/8/9 + T58 re-scope): PRESENT
+  W9 evidence/9.2/**: PRESENT (untracked until the note commit)
+  W10 docs/agents/WO-9.2.md (delivery note): PRESENT (note commit)
+
+== FORBIDDEN set - read-only paths, all must be EMPTY ==
+  src/main.rs: empty
+  src/client: empty
+  src/input: empty
+  tests: empty
+  Cargo.toml: empty
+  Cargo.lock: empty
+  TASK_MATRIX.md: empty
+  CONTRIBUTING.md: empty
+  CONTRIBUTING_PHASE5.md: empty
+  GoonZu_Source: empty
+  src/graphics (aside W5-W8): empty
+  src/game (aside W1-W4): empty
+
+== untracked files at delivery (git status --porcelain) ==
+?? evidence/9.2/
+
+== transient §7 probes restored (M1/M6 dispatcher.rs, M2 entity_view.rs, M3 entity.rs, M4/M5 window.rs) ==
+  every probe restored via git checkout HEAD -- <file>; post-probe git diff 1db822a218c8a5802bd51240b6c6920c5a1189c8..8177359846f0c76ee8353e19a25783cc98475f60 over the four probe files shows only the delivered hunks
+  post-probe porcelain: ?? evidence/9.2/ only
+
+== clean clone gate (clonecheck/) ==
+  fresh git clone of this repo, detached checkout of 8177359846f0c76ee8353e19a25783cc98475f60, porcelain [] before gating - no gate reads an uncommitted file (P5-C1)

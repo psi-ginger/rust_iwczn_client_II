@@ -369,3 +369,140 @@ Step 9.2 code may be written before the Owner signs off on this document.**
 
 - Authored: Scribe lane, 2026-12-22, under the Owner's 9.2 kickoff PO (baseline `1494d98`).
 - Requires: **Owner sign-off** before the Implementer lane starts.
+
+---
+
+## §13 Return blocks (append; do not rewrite the sections above)
+
+### Delivery note - Implementer
+
+**Branch:** `step/9.2-live-entity-rendering` · **Sync point / baseline:**
+`1db822a218c8a5802bd51240b6c6920c5a1189c8` (= `origin/main` after `git pull --ff-only`;
+`HEAD == origin/main == 1db822a` confirmed before any edit; baseline **431/431**) ·
+**Code delivery SHA:** **`8177359846f0c76ee8353e19a25783cc98475f60`** (parent `1db822a`) ·
+**Delivered:** 2026-12-23 · **Baseline from `test.log`: 431 → 439/439 (+8 = T9.2-1 in-place
+rename + T9.2-2…T9.2-9)** — 390 lib (382 + 8) + 2 `goonzu_client` bin + 11 `asset_fixtures` +
+25 `e2e_loopback` + 11 `input_loopback`; ignored **6 → 6 unchanged** (the `#[ignore]` set is
+byte-identical across `1db822a..8177359` — no test was ignored, deleted, or added to make room).
+This §13 note lands in the follow-up commit on the same branch (a note commit cannot cite its
+own SHA).
+
+**Five gates** (`RUSTFLAGS=-D warnings` on gate 1; all exit 0), run **three** times — pre-probe,
+post-probe, and a fresh `git clone` of this repo checked out at the delivery SHA (porcelain `[]`
+before gating, P5-C1):
+
+| Gate | pre-probe | post-probe | clean clone @ `8177359` |
+|---|---|---|---|
+| `cargo check --all-targets` | 0 | 0 | 0 |
+| `cargo clippy --all-targets -- -D warnings` | 0 | 0 | 0 |
+| `cargo fmt --check` (0-byte log) | 0 | 0 | 0 |
+| `cargo test` — **439 passed / 0 failed / 6 ignored** (identical all three runs, V-G1) | 0 | 0 | 0 |
+| `cargo doc --no-deps` (0 warnings) | 0 | 0 | 0 |
+
+Evidence: `evidence/9.2/` — `check.log`, `clippy.log`, `fmt.log`, `test.log`, `doc.log`,
+`gate-exits.txt`, `postprobe/*`, `clonecheck/*`, `mutation-probes.md`, `probe-logs/*`,
+`write-guard.txt`, `env.txt`, `head.txt`, `status-pre.txt`, `summary.md`, `SHA256SUMS`. No
+`live/` folder: no operator ran a real session in this step (evidence-only option not exercised).
+
+**Named acceptance tests (§6, all 9, exact names):** T9.2-1
+`a_login_many_npc_record_is_counted_and_retained` (in-place re-scope of
+`a_login_many_npc_record_is_counted_and_skipped`), T9.2-2
+`npc_entries_are_maintained_by_logout_and_move_frames` (`src/game/dispatcher/tests.rs`);
+T9.2-3 `the_entity_snapshot_projects_dispatcher_state_without_mutating_it`, T9.2-4
+`published_snapshots_round_trip_through_the_read_only_store` (`src/game/entity_view.rs`);
+T9.2-5 `entity_markers_land_on_their_tiles_screen_position`, T9.2-6
+`entities_beyond_the_25_tile_window_are_culled` (`src/graphics/entity.rs`); T9.2-7
+`the_local_character_tile_becomes_the_camera_focus`, T9.2-8
+`an_absent_snapshot_falls_back_to_the_scripted_focus`, T9.2-9
+`the_click_view_stays_in_sync_with_the_drawn_center` (`src/graphics/window/tests.rs`). All
+§6 regression pins pass **unchanged** except the two authorized edits (T9.2-1 subject rename,
+T58 re-scope per D5.2) — no other assertion touched; read-only pins `main.rs:340`, `main.rs:428`,
+`soak.rs:217`, `driver/tests.rs:594`, `char_info/tests.rs:835,872` green untouched.
+
+**Mutation probes (§7): 6/6 reproduced at exit 101** on the tabled named test (M5 additionally
+failed the amended T58 in a second run), each with `git checkout HEAD -- <file>` restore +
+`git status --porcelain` = `?? evidence/9.2/` only, full gate set green after all restores —
+diffs and failing assertions in `evidence/9.2/mutation-probes.md`: M1 → T9.2-1 (NPC skip
+restored), M2 → T9.2-3 (x/y swap), M3 → T9.2-6 (cull deleted), M4 → T9.2-7 (focus hard-coded
+`(32, 32)`), M5 → T9.2-9 + T58 (`center` ignored), M6 → T9.2-4 (`publish` deleted). Probes ran
+against the committed delivery SHA (committed **before** probing specifically so restores are
+commit-exact). A first attempt against the then-uncommitted tree mis-restored and was fully
+recovered before delivery — disclosed as F-9.2-08 below; every recorded number comes from the
+valid run.
+
+**Write guard (§5) — `git diff --name-only 1db822a..8177359`:**
+
+```
+src/game/entity_view.rs        (W1, new — EntityView/EntitySnapshot, entity_snapshot, store, T9.2-3/4)
+src/game/dispatcher.rs         (W2 — D1 retention, store calls, my_char_unique accessor)
+src/game/mod.rs                (W3 — `pub mod entity_view;` + doc bullet)
+src/game/dispatcher/tests.rs   (W4 — T9.2-1 re-scope, T9.2-2)
+src/graphics/entity.rs         (W5, new — draw_entities + T9.2-5/6)
+src/graphics/mod.rs            (W6 — `pub mod entity;` + module-map row)
+src/graphics/window.rs         (W7 — D4/D5)
+src/graphics/window/tests.rs   (W8 — T9.2-7/8/9 + T58 re-scope)
+```
+
+W9 (`evidence/9.2/**`) and W10 (this note) land in the follow-up docs commit. Every read-only
+path empty (full audit: `evidence/9.2/write-guard.txt`). Zero new crates; no gate constructs a
+Win32 object, window, display or network (V-G3); no gate reads the global store except T9.2-4
+under `CAPTURE` (DoD 7 / D2).
+
+**Deviations (§4 permits if §6 holds — all §6 tests green):**
+
+1. **D3 layer order:** the entity pass runs **after** the overlay blit in `render_frame`, not
+   between map and overlay. The WO fixes the primitives, not the layer order; the demo sprite
+   covers the screen centre, so markers drawn before it would be buried under it, and the legacy
+   draws characters after the map layer anyway (`Draw.cpp:925-940`, `Char-Draw.cpp:1142`).
+   Disclosed on `render_frame`'s doc; T9.2-7's pixel goldens depend on it.
+2. **D2 capture flag is thread-local, not a global `AtomicBool`:** in `cfg(test)` both `publish`
+   and `clear` gate on a `thread_local! { CAPTURE: Cell<bool> }`. A *global* flag would let a
+   **parallel** dispatcher test's `dispatch` publish into the store during T9.2-4's capture
+   window — defeating the very isolation D2 states ("the parallel dispatcher tests never write
+   the store"). Live (non-test) builds publish unconditionally, exactly the WO's contract.
+   See F-9.2-07.
+3. **W2's constraint line, one accessor beyond its enumeration:** the W1 projection
+   (`entity_snapshot`, an inherent impl on `DispatcherState` living in `entity_view.rs`) must
+   read the private `my_char_unique` field, so W2 gained the read-only accessor
+   `pub fn my_char_unique(&self) -> i32` (precedent: `world_entry.rs:807`). File-granular guard
+   honoured (W2 is the file); no behaviour change; disclosed so the Verifier holds W2 to D1 +
+   store calls + this accessor.
+4. **`render_frame` returns `(i32, i32)`:** the `view_center` it drew with — D5's re-arm and
+   T9.2-7/T9.2-9's assertions need the exact centre; existing callers ignore the value (not
+   `#[must_use]`), so no call-site changed beyond the signature.
+5. **`draw_entities` count semantics:** the returned `usize` counts **cull-passed marker
+   draws** (fill-box invocations), i.e. distance ≤ 25 regardless of framebuffer clipping —
+   documented on the fn; T9.2-6 asserts `count == drawn markers` on a fixture where every
+   cull-passed marker is on-screen, and off-screen marker pixels are never asserted.
+6. **T58 re-scope (D5.2, authorized):** `enter_world_view` is now 3-arg; T58's name is retained
+   and its centre assertion amended to the pass-through contract with a non-`(32, 32)` centre;
+   purity and degenerate pass-through assertions retained.
+
+**Findings raised during implementation (for the Verifier):**
+
+- **F-9.2-07 — `CAPTURE` thread-local vs the WO's literal "global `AtomicBool`".** Class:
+  deviation-by-strengthening (D2's *intent* — parallel-test isolation — is what a global flag
+  would break; see Deviation 2). The flag is `cfg(test)`-only, both store gates (`publish`,
+  `clear`) honour it, `DispatcherState::new` clears (D2 clear-on-new), and T9.2-4 arms it with a
+  `Drop` guard that clears the store before releasing. No gate other than T9.2-4 reads the store.
+- **F-9.2-08 — probe-restore incident (process, recovered).** The first probe attempt ran
+  against the uncommitted tree: `git checkout --` on tracked-uncommitted `dispatcher.rs` wiped
+  the W2 edits, which compile-broke the first M2/M3 runs (proving nothing), and the untracked
+  new files could not be restored by pathspec (mutations reverted by hand). Recovery: W2
+  re-applied, residues reverted, five gates re-run green, tree committed, probes re-run from the
+  commit with `git checkout HEAD --`. Full disclosure + evidence in
+  `evidence/9.2/mutation-probes.md`; no gate result in the bundle came from a mutated tree.
+- **E-citation re-verification (DoD 6):** every §2 citation relied upon was re-checked against
+  `GoonZu_Source/` while implementing — E1 `Draw.cpp:925/122/143` (GameDraw → GameDrawMap →
+  `DrawObj`), E2/E4 `mapdraw.cpp:399,406,326,359` (focus-tile cull, `length > 25 continue`),
+  E3 decl/def located (`CharManager.h:76`, `CharManager.cpp:488`), E5–E7 `mapdraw.cpp:331-369`
+  (kind gates, dead-order draw, depth-sorted push — none relied on, F-9.2-04/05), E8
+  `Char-Draw.cpp:1142,544-590`, E10 `Client-Login.cpp:53-85` (**both** PC and NPC branches reach
+  `PushChar(&clinfo)` at `:79`). The UNVERIFIED items (F-9.2-02: `PopChar` world-list insertion
+  site) are **not** relied upon by any assertion. Inherited E9/E15–E18 unchanged in meaning.
+- **Regression arithmetic cross-check:** 431 → 439 is +8 with zero net changes elsewhere —
+  `test.log` totals (390+2+11+25+11) and the byte-identical `#[ignore]` set are recorded from
+  the logs, never handwritten (§8).
+
+**Stopped for Verifier review.** No merge, no push, no `TASK_MATRIX.md` edit (row 9.2 copy
+target: **439/439**, taken from `evidence/9.2/test.log`).

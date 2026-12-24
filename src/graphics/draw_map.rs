@@ -37,10 +37,12 @@
 //!
 //! Legacy quirks kept (P3-5): [`MAX_TILESET_NUMBER`] = 255 means ref 255
 //! itself is skipped (`ref >= MAX_TILESET_NUMBER`, `TileSet.h:12`,
-//! `mapdraw.cpp:897`); `font` is decomposed but 7.2 blits the image-0
-//! decode that Step 7.1 produces (`spr.rs` - per-image/font frame slicing
-//! is a later step, stated); the tile *file* lookup ignores layer, just
-//! as `pclTileInfo[ref]->pSpr[file]` does (`mapdraw.cpp:917`).
+//! `mapdraw.cpp:897`); all four `draw_info` bytes are handed to the
+//! [`Tileset`] lookup, and the in-tree fixtures still serve image 0 only —
+//! per-frame slicing lives in `graphics::assets` for real installs, while
+//! making `spr.rs` itself frame-aware stays a later step, stated; the tile
+//! *file* lookup ignores layer, just as `pclTileInfo[ref]->pSpr[file]` does
+//! (`mapdraw.cpp:917`).
 //!
 //! I/O-free by construction: tiles come in through the [`Tileset`] trait,
 //! so gate tests inject synthetic tiles and no archive/file access exists
@@ -66,14 +68,19 @@ pub const UNIQUE_LAYER0: u8 = 90;
 /// never drawn. Stated, not "fixed" (P3-5).
 pub const MAX_TILESET_NUMBER: u8 = 255;
 
-/// Tile sprites for the map: `ref -> file -> sprite`, the shape of
-/// `pclTileManager->pclTileInfo[ref]->pSpr[file]`
-/// (`mapdraw.cpp:917`). Layer is intentionally absent - the legacy lookup
-/// does not use it.
+/// Tile sprites for the map: the `draw_info` word -> sprite, the shape of
+/// `pclTileManager->pclTileInfo[ref]->pSpr[file]` (`mapdraw.cpp:917`)
+/// further sliced by `font` (`Graphic_TSpr.cpp:626-627`). Layer is
+/// intentionally absent - the legacy lookup does not use it.
 pub trait Tileset {
-    /// The sprite for tileset ref `ref_index`, sheet `file`, or `None`
-    /// when legacy would see a `NULL` slot (`mapdraw.cpp:898-901`).
-    fn tile(&self, ref_index: u8, file: u8) -> Option<&LoadedSprite>;
+    /// The sprite for this cell, or `None` when legacy would see a `NULL`
+    /// slot (`mapdraw.cpp:898-901`).
+    ///
+    /// The arguments are `draw_info` decomposed exactly as legacy does it
+    /// (`Map-Layor.cpp:67-151`): `unique` (bits 24-31) is the tileset key,
+    /// `ref_index` (16-23) the `pclTileInfo[]` row, `file` (8-15) the sheet
+    /// inside it and `font` (0-7) the frame inside that sheet.
+    fn tile(&self, unique: u8, ref_index: u8, file: u8, font: u8) -> Option<&LoadedSprite>;
 }
 
 /// `cltMapClient::DrawMap` - full redraw of the visible tile field into
@@ -177,7 +184,9 @@ fn draw_layer(
     }
     // `pclTileInfo[ref] == NULL` -> FALSE (`:898`); `pSpr[file] == NULL`
     // -> no draw (`:900-901`).
-    let Some(sprite) = tileset.tile(ref_index, file) else {
+    let unique = (draw_info >> 24) as u8; // `>> 24` (Map-Layor.cpp:85)
+    let font = (draw_info & 0xFF) as u8; // LOWORD & 0xFF (Map-Layor.cpp:151)
+    let Some(sprite) = tileset.tile(unique, ref_index, file, font) else {
         return;
     };
     // startx/starty = center - half tile (`mapdraw.cpp:890-891`).
@@ -273,7 +282,8 @@ mod tests {
     }
 
     impl Tileset for FakeTileset {
-        fn tile(&self, ref_index: u8, file: u8) -> Option<&LoadedSprite> {
+        fn tile(&self, unique: u8, ref_index: u8, file: u8, font: u8) -> Option<&LoadedSprite> {
+            let _ = (unique, font); // the fixture tiles are keyed by ref/file only
             self.lookups.set(self.lookups.get() + 1);
             match (ref_index, file) {
                 (0, 0) => Some(&self.red),
@@ -443,7 +453,13 @@ mod tests {
     fn interior_views_do_not_clear() {
         struct EmptyTileset;
         impl Tileset for EmptyTileset {
-            fn tile(&self, _ref_index: u8, _file: u8) -> Option<&LoadedSprite> {
+            fn tile(
+                &self,
+                _unique: u8,
+                _ref_index: u8,
+                _file: u8,
+                _font: u8,
+            ) -> Option<&LoadedSprite> {
                 None
             }
         }

@@ -349,17 +349,32 @@ const VER_NT_WORKSTATION: u8 = 1;
 /// The demo's `Tileset`: two diamond tiles (refs 0 and 1) built from the
 /// real `Mask.Spr` canvas, forming the checkerboard; every other ref is an
 /// absent slot (`mapdraw.cpp:900-901`).
+///
+/// When Step 9.2b's `GOONZU_ASSET_DIR` binding is active, [`Self::real`]
+/// answers first and the two fixture tiles become the fallback, so a real
+/// install renders real tiles while a fixture-only lookup still resolves.
 struct DemoTileset {
     /// `[0]` = ref 0 (dark green), `[1]` = ref 1 (light green).
     tiles: [LoadedSprite; 2],
+    /// Real KR frames when `GOONZU_ASSET_DIR` was set, `None` otherwise.
+    real: Option<crate::graphics::assets::RealTileset>,
 }
 
 impl Tileset for DemoTileset {
-    fn tile(&self, ref_index: u8, file: u8) -> Option<&LoadedSprite> {
-        if file != 0 {
-            return None;
+    fn tile(&self, unique: u8, ref_index: u8, file: u8, font: u8) -> Option<&LoadedSprite> {
+        match &self.real {
+            // Real install: `assets` answers, and a sheet/frame it could not
+            // decode stays a hole - legacy draws nothing there too
+            // (`mapdraw.cpp:900-901`), so no fixture tile may leak in.
+            Some(real) => real.tile(unique, ref_index, file, font),
+            // Fixture scene: refs 0/1 only, every other slot absent.
+            None => {
+                if file != 0 {
+                    return None;
+                }
+                self.tiles.get(usize::from(ref_index))
+            }
         }
-        self.tiles.get(usize::from(ref_index))
     }
 }
 
@@ -401,8 +416,11 @@ struct WindowState {
     /// demo motion and for diagnostics).
     frame: u64,
     /// Overlay sprite (second load of the same fixture - independent
-    /// ownership keeps the borrow graph trivial).
-    overlay: LoadedSprite,
+    /// ownership keeps the borrow graph trivial). `None` in the
+    /// real-asset scene: Owner directive (PsiGinger QC) — the companion
+    /// `Map/<name>/<name>.spr` is a minimap overview image, so the real
+    /// scene draws map + entities with no center overlay.
+    overlay: Option<LoadedSprite>,
     pal: TPal,
     map: MapFile,
     /// Step 9.1 (D5): the focus tile the camera follows — an explicit
@@ -556,19 +574,25 @@ fn render_frame(state: &mut WindowState) -> (i32, i32) {
         &state.pal,
     );
 
-    // 2) The real Mask.Spr over the map, static at the dead center of the
-    // visible crop (operator directive: the sprite must be clearly
+    // 2) The fixture Mask.Spr over the map, static at the dead center of
+    // the visible crop (operator directive: the sprite must be clearly
     // visible in the center of the screen). Center placement is computed
     // from the crop, not hand-placed: crop (80, 40) 800x600 ->
     // (80 + (800 - 80) / 2, 40 + (600 - 40) / 2) = (440, 320). The sprite
     // keeps the real monarch.pal table (index 163 = ochre 0xE4C9), which
     // contrasts against both checkerboard greens.
-    let sw = state.overlay.image.width as i32;
-    let sh = state.overlay.image.height as i32;
-    let ox = state.crop.src_x + (state.crop.width - sw) / 2;
-    let oy = state.crop.src_y + (state.crop.height - sh) / 2;
-    let table = blit::active_color_table(&state.overlay, &state.pal);
-    let _ = blit::put_spr(&mut state.fb, &clip, &state.overlay.image, ox, oy, table);
+    // Step 9.2b fix (Owner directive, PsiGinger QC): the real-asset scene
+    // passes `None` — the companion `.spr` is a minimap overview image,
+    // not a blittable overlay; drawing it blocked the live map center and
+    // the entity markers. The synthetic scene keeps the fixture pass.
+    if let Some(overlay) = state.overlay.as_ref() {
+        let sw = overlay.image.width as i32;
+        let sh = overlay.image.height as i32;
+        let ox = state.crop.src_x + (state.crop.width - sw) / 2;
+        let oy = state.crop.src_y + (state.crop.height - sh) / 2;
+        let table = blit::active_color_table(overlay, &state.pal);
+        let _ = blit::put_spr(&mut state.fb, &clip, &overlay.image, ox, oy, table);
+    }
 
     // 3) Step 9.2 (D3): entity markers over map + overlay — after the
     // overlay by design (see fn doc), absent snapshot = no pass at all.
@@ -616,6 +640,9 @@ unsafe fn render_and_present(state_ptr: *mut WindowState) {
     state.focus = scripted_focus(state.frame);
     state.entities = entity_view();
     render_frame(state);
+    // Step 9.2b: operator evidence seam — writes the freshly drawn
+    // backbuffer out when `GOONZU_FRAME_DUMP` is set, a no-op otherwise.
+    super::frame_dump::maybe_dump(state.frame, &state.fb);
     present_now(state_ptr);
 }
 
@@ -777,10 +804,6 @@ fn windowed_outer_size() -> (i32, i32) {
 /// `MapFile` produced by [`load_map_bytes`] (`parse_map`), and the
 /// operator path can pass any decoded `.Map`.
 fn build_scene_with_map(map: MapFile) -> Result<WindowState, String> {
-    let geometry = ScreenMode::Mode800x600.backbuffer(false); // windowed table
-    let crop = present_crop(&geometry);
-    let fb = Framebuffer::new(geometry.xsize as usize, geometry.ysize as usize)
-        .map_err(|e| format!("backbuffer: {e}"))?;
     let overlay = load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?;
     let diamond = load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?;
     let pal = load_pal_checked()?;
@@ -790,11 +813,37 @@ fn build_scene_with_map(map: MapFile) -> Result<WindowState, String> {
     // with one uniform color the tessellating diamonds fuse into a flat
     // field; alternating colors make every diamond edge legible.
     let tiles = DemoTileset {
-        tiles: [
-            checker_tile(&diamond, (34, 100, 34)),
-            checker_tile(&diamond, (88, 160, 88)),
-        ],
+        tiles: checker_tiles(&diamond),
+        real: None,
     };
+    assemble_scene(map, Some(overlay), pal, tiles)
+}
+
+/// The two fixture checker tiles (refs 0 and 1), shared by the fixture and
+/// the real scene so a real install still has a legacy-shaped fallback set
+/// in [`DemoTileset`]'s own table (unused while `real` is `Some`).
+fn checker_tiles(diamond: &LoadedSprite) -> [LoadedSprite; 2] {
+    [
+        checker_tile(diamond, (34, 100, 34)),
+        checker_tile(diamond, (88, 160, 88)),
+    ]
+}
+
+/// Shared tail of every scene builder: backbuffer, crop and the `WindowState`
+/// around the pieces each builder supplies. Step 9.2b keeps `WindowState`'s
+/// fields the same - the real path only swaps which map/palette/tiles arrive
+/// here and passes `None` for the center overlay (Owner directive: the
+/// companion `.spr` is a minimap overview, never blitted).
+fn assemble_scene(
+    map: MapFile,
+    overlay: Option<LoadedSprite>,
+    pal: TPal,
+    tiles: DemoTileset,
+) -> Result<WindowState, String> {
+    let geometry = ScreenMode::Mode800x600.backbuffer(false); // windowed table
+    let crop = present_crop(&geometry);
+    let fb = Framebuffer::new(geometry.xsize as usize, geometry.ysize as usize)
+        .map_err(|e| format!("backbuffer: {e}"))?;
     Ok(WindowState {
         hwnd: 0,
         fb,
@@ -869,8 +918,37 @@ fn synthetic_demo_map() -> MapFile {
 /// real fixture sprite, the real fixture palette, and a synthetic 64x64
 /// map whose cells all point at ref 0 / file 0 (`Map-Layor.cpp:107,129`)
 /// - `FakeTileset`-style construction, but here served by [`DemoTileset`].
+///
+/// **Step 9.2b**: when the operator sets `GOONZU_ASSET_DIR`, the scene is
+/// assembled from that real install instead (real `.map`, real tile frames,
+/// real `Monarch.pal`, real companion `.spr`). With the variable unset or
+/// empty this is byte for byte the Step 9.1 fixture path, so all five
+/// mandatory gates stay reproducible without the variable ever being set.
 fn build_scene() -> Result<WindowState, String> {
-    build_scene_with_map(synthetic_demo_map())
+    let Some(root) =
+        super::assets::resolve_asset_dir(std::env::var_os(super::assets::ENV_ASSET_DIR))
+    else {
+        return build_scene_with_map(synthetic_demo_map());
+    };
+    build_real_scene(&root)
+}
+
+/// The `GOONZU_ASSET_DIR` half of [`build_scene`]: every piece comes from
+/// `root`, and a configured-but-broken binding surfaces its error instead
+/// of silently degrading to fixtures (the operator asked for real assets).
+fn build_real_scene(root: &std::path::Path) -> Result<WindowState, String> {
+    let map_name = super::assets::resolve_map_name(std::env::var_os(super::assets::ENV_MAP_NAME));
+    let scene = super::assets::load_real_scene(root, &map_name)?;
+    let diamond = load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?;
+    let tiles = DemoTileset {
+        tiles: checker_tiles(&diamond),
+        real: Some(scene.tileset),
+    };
+    // Owner directive (PsiGinger QC): no center overlay in the real scene —
+    // the companion `Map/<name>/<name>.spr` is a minimap overview image,
+    // not a sprite, and blitting it blocked the live map and the entity
+    // markers. The synthetic path keeps the fixture Mask.Spr unchanged.
+    assemble_scene(scene.map, None, scene.pal, tiles)
 }
 
 /// Step 9.1 (D4): the real-file load seam — `.Map` **bytes** in,

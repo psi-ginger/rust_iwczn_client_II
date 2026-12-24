@@ -349,17 +349,32 @@ const VER_NT_WORKSTATION: u8 = 1;
 /// The demo's `Tileset`: two diamond tiles (refs 0 and 1) built from the
 /// real `Mask.Spr` canvas, forming the checkerboard; every other ref is an
 /// absent slot (`mapdraw.cpp:900-901`).
+///
+/// When Step 9.2b's `GOONZU_ASSET_DIR` binding is active, [`Self::real`]
+/// answers first and the two fixture tiles become the fallback, so a real
+/// install renders real tiles while a fixture-only lookup still resolves.
 struct DemoTileset {
     /// `[0]` = ref 0 (dark green), `[1]` = ref 1 (light green).
     tiles: [LoadedSprite; 2],
+    /// Real KR frames when `GOONZU_ASSET_DIR` was set, `None` otherwise.
+    real: Option<crate::graphics::assets::RealTileset>,
 }
 
 impl Tileset for DemoTileset {
-    fn tile(&self, ref_index: u8, file: u8) -> Option<&LoadedSprite> {
-        if file != 0 {
-            return None;
+    fn tile(&self, unique: u8, ref_index: u8, file: u8, font: u8) -> Option<&LoadedSprite> {
+        match &self.real {
+            // Real install: `assets` answers, and a sheet/frame it could not
+            // decode stays a hole - legacy draws nothing there too
+            // (`mapdraw.cpp:900-901`), so no fixture tile may leak in.
+            Some(real) => real.tile(unique, ref_index, file, font),
+            // Fixture scene: refs 0/1 only, every other slot absent.
+            None => {
+                if file != 0 {
+                    return None;
+                }
+                self.tiles.get(usize::from(ref_index))
+            }
         }
-        self.tiles.get(usize::from(ref_index))
     }
 }
 
@@ -616,6 +631,9 @@ unsafe fn render_and_present(state_ptr: *mut WindowState) {
     state.focus = scripted_focus(state.frame);
     state.entities = entity_view();
     render_frame(state);
+    // Step 9.2b: operator evidence seam — writes the freshly drawn
+    // backbuffer out when `GOONZU_FRAME_DUMP` is set, a no-op otherwise.
+    super::frame_dump::maybe_dump(state.frame, &state.fb);
     present_now(state_ptr);
 }
 
@@ -777,10 +795,6 @@ fn windowed_outer_size() -> (i32, i32) {
 /// `MapFile` produced by [`load_map_bytes`] (`parse_map`), and the
 /// operator path can pass any decoded `.Map`.
 fn build_scene_with_map(map: MapFile) -> Result<WindowState, String> {
-    let geometry = ScreenMode::Mode800x600.backbuffer(false); // windowed table
-    let crop = present_crop(&geometry);
-    let fb = Framebuffer::new(geometry.xsize as usize, geometry.ysize as usize)
-        .map_err(|e| format!("backbuffer: {e}"))?;
     let overlay = load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?;
     let diamond = load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?;
     let pal = load_pal_checked()?;
@@ -790,11 +804,36 @@ fn build_scene_with_map(map: MapFile) -> Result<WindowState, String> {
     // with one uniform color the tessellating diamonds fuse into a flat
     // field; alternating colors make every diamond edge legible.
     let tiles = DemoTileset {
-        tiles: [
-            checker_tile(&diamond, (34, 100, 34)),
-            checker_tile(&diamond, (88, 160, 88)),
-        ],
+        tiles: checker_tiles(&diamond),
+        real: None,
     };
+    assemble_scene(map, overlay, pal, tiles)
+}
+
+/// The two fixture checker tiles (refs 0 and 1), shared by the fixture and
+/// the real scene so a real install still has a legacy-shaped fallback set
+/// in [`DemoTileset`]'s own table (unused while `real` is `Some`).
+fn checker_tiles(diamond: &LoadedSprite) -> [LoadedSprite; 2] {
+    [
+        checker_tile(diamond, (34, 100, 34)),
+        checker_tile(diamond, (88, 160, 88)),
+    ]
+}
+
+/// Shared tail of every scene builder: backbuffer, crop and the `WindowState`
+/// around the pieces each builder supplies. Step 9.2b keeps `WindowState`'s
+/// shape unchanged - the real path only swaps which map/palette/overlay/tiles
+/// arrive here.
+fn assemble_scene(
+    map: MapFile,
+    overlay: LoadedSprite,
+    pal: TPal,
+    tiles: DemoTileset,
+) -> Result<WindowState, String> {
+    let geometry = ScreenMode::Mode800x600.backbuffer(false); // windowed table
+    let crop = present_crop(&geometry);
+    let fb = Framebuffer::new(geometry.xsize as usize, geometry.ysize as usize)
+        .map_err(|e| format!("backbuffer: {e}"))?;
     Ok(WindowState {
         hwnd: 0,
         fb,
@@ -869,8 +908,39 @@ fn synthetic_demo_map() -> MapFile {
 /// real fixture sprite, the real fixture palette, and a synthetic 64x64
 /// map whose cells all point at ref 0 / file 0 (`Map-Layor.cpp:107,129`)
 /// - `FakeTileset`-style construction, but here served by [`DemoTileset`].
+///
+/// **Step 9.2b**: when the operator sets `GOONZU_ASSET_DIR`, the scene is
+/// assembled from that real install instead (real `.map`, real tile frames,
+/// real `Monarch.pal`, real companion `.spr`). With the variable unset or
+/// empty this is byte for byte the Step 9.1 fixture path, so all five
+/// mandatory gates stay reproducible without the variable ever being set.
 fn build_scene() -> Result<WindowState, String> {
-    build_scene_with_map(synthetic_demo_map())
+    let Some(root) =
+        super::assets::resolve_asset_dir(std::env::var_os(super::assets::ENV_ASSET_DIR))
+    else {
+        return build_scene_with_map(synthetic_demo_map());
+    };
+    build_real_scene(&root)
+}
+
+/// The `GOONZU_ASSET_DIR` half of [`build_scene`]: every piece comes from
+/// `root`, and a configured-but-broken binding surfaces its error instead
+/// of silently degrading to fixtures (the operator asked for real assets).
+fn build_real_scene(root: &std::path::Path) -> Result<WindowState, String> {
+    let map_name = super::assets::resolve_map_name(std::env::var_os(super::assets::ENV_MAP_NAME));
+    let scene = super::assets::load_real_scene(root, &map_name)?;
+    let diamond = load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?;
+    let tiles = DemoTileset {
+        tiles: checker_tiles(&diamond),
+        real: Some(scene.tileset),
+    };
+    // The install's own companion sprite wins; without one the fixture
+    // overlay keeps the scene composed exactly as before.
+    let overlay = match scene.overlay {
+        Some(overlay) => overlay,
+        None => load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?,
+    };
+    assemble_scene(scene.map, overlay, scene.pal, tiles)
 }
 
 /// Step 9.1 (D4): the real-file load seam — `.Map` **bytes** in,

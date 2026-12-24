@@ -40,6 +40,8 @@
 //! | [`screen`] | `Client.cpp:3197-3251,5713-5718`, `mapdraw.cpp:36-52`, `map.h:33-36` |
 //! | [`camera`] | `Client.h:1071-1078`, `CommonLogic.h:837-838`, `Client.cpp:1005,4511-4527`, `Map-Client.cpp:175-188,233`, `MapCommon.cpp:751-755` |
 //! | [`draw_map`] | `mapdraw.cpp:167-271,881-936`, `Map-Layor.cpp:79-151` |
+//! | [`assets`] (Step 9.2b) | `TileSet.cpp:294-355,429-487`, `Map-Layor.cpp:67-151`, `Graphic_TSpr.cpp:615-637` — optional `GOONZU_ASSET_DIR` binding for a real install; fixtures stay the gate configuration |
+//! | [`frame_dump`] (Step 9.2b) | operator-only `GOONZU_FRAME_DUMP` backbuffer export; inert unless the variable is set |
 //! | [`present`] | `Draw.cpp:1089-1154`, `Graphic.cpp:266-310` |
 //! | [`entity`] (Step 9.2) | `mapdraw.cpp:313-361` (`DrawCharInMap`, the 25-tile cull at `:326,359`), `Char-Draw.cpp:1142` (`Draw`) — geometry markers, not sprites (F-9.1-01/G4) |
 //! | [`tick`] | `main.cpp:1544-1636`, `Client-WinMain.cpp:206-219` |
@@ -51,10 +53,12 @@
 //! never mutates; the store's writers all live in `src/game/**`).
 
 pub mod archive;
+pub mod assets;
 pub mod blit;
 pub mod camera;
 pub mod draw_map;
 pub mod entity;
+pub mod frame_dump;
 pub mod framebuffer;
 pub mod map;
 pub mod palette;

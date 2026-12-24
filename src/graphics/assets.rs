@@ -4,8 +4,8 @@
 //! reproducible (P5-C1: no gate may read a file that is not committed to the
 //! repository). This module is the **operator-only** counterpart: when
 //! [`ENV_ASSET_DIR`] points at a real client install, [`load_real_scene`]
-//! reads the real `.map`, the real tile sheets, the real palette and the real
-//! companion sprite from disk and hands them to the same scene builder. When
+//! reads the real `.map`, the real tile sheets and the real palette from disk
+//! and hands them to the same scene builder. When
 //! the variable is unset (or empty) [`resolve_asset_dir`] returns `None` and
 //! `window::build_scene` keeps the synthetic path byte for byte, so all five
 //! mandatory gates stay green with the variable cleared.
@@ -254,9 +254,6 @@ pub struct RealScene {
     pub tileset: RealTileset,
     /// The real `pal/Monarch.pal`.
     pub pal: TPal,
-    /// The map's companion `Map/<name>/<name>.spr`, when the install ships
-    /// one; `None` leaves the demo's fixture overlay in place.
-    pub overlay: Option<LoadedSprite>,
 }
 
 /// Loads a real scene from `root` — an install containing `Map/`, `Tile/`
@@ -351,25 +348,14 @@ pub fn load_real_scene(root: &Path, map_name: &str) -> Result<RealScene, String>
     let pal = load_pal(&pal_bytes, "Monarch.pal", RgbMode::Rgb565)
         .map_err(|e| format!("{}: {e}", pal_path.display()))?;
 
-    let spr_path = root
-        .join("Map")
-        .join(map_name)
-        .join(format!("{map_name}.spr"));
-    let overlay = if spr_path.exists() {
-        let bytes = std::fs::read(&spr_path).map_err(|e| format!("{}: {e}", spr_path.display()))?;
-        Some(
-            load_sprite(&bytes, RgbMode::Rgb565)
-                .map_err(|e| format!("{}: {e}", spr_path.display()))?,
-        )
-    } else {
-        None
-    };
-
+    // Owner directive (PsiGinger QC): the companion
+    // `Map/<name>/<name>.spr` is a minimap / map-overview image, not a
+    // sprite — it is deliberately never loaded or blitted; the real scene
+    // renders map tiles + entity markers only, unobstructed.
     Ok(RealScene {
         map,
         tileset: RealTileset { rows, frames },
         pal,
-        overlay,
     })
 }
 

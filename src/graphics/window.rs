@@ -416,8 +416,11 @@ struct WindowState {
     /// demo motion and for diagnostics).
     frame: u64,
     /// Overlay sprite (second load of the same fixture - independent
-    /// ownership keeps the borrow graph trivial).
-    overlay: LoadedSprite,
+    /// ownership keeps the borrow graph trivial). `None` in the
+    /// real-asset scene: Owner directive (PsiGinger QC) — the companion
+    /// `Map/<name>/<name>.spr` is a minimap overview image, so the real
+    /// scene draws map + entities with no center overlay.
+    overlay: Option<LoadedSprite>,
     pal: TPal,
     map: MapFile,
     /// Step 9.1 (D5): the focus tile the camera follows — an explicit
@@ -571,19 +574,25 @@ fn render_frame(state: &mut WindowState) -> (i32, i32) {
         &state.pal,
     );
 
-    // 2) The real Mask.Spr over the map, static at the dead center of the
-    // visible crop (operator directive: the sprite must be clearly
+    // 2) The fixture Mask.Spr over the map, static at the dead center of
+    // the visible crop (operator directive: the sprite must be clearly
     // visible in the center of the screen). Center placement is computed
     // from the crop, not hand-placed: crop (80, 40) 800x600 ->
     // (80 + (800 - 80) / 2, 40 + (600 - 40) / 2) = (440, 320). The sprite
     // keeps the real monarch.pal table (index 163 = ochre 0xE4C9), which
     // contrasts against both checkerboard greens.
-    let sw = state.overlay.image.width as i32;
-    let sh = state.overlay.image.height as i32;
-    let ox = state.crop.src_x + (state.crop.width - sw) / 2;
-    let oy = state.crop.src_y + (state.crop.height - sh) / 2;
-    let table = blit::active_color_table(&state.overlay, &state.pal);
-    let _ = blit::put_spr(&mut state.fb, &clip, &state.overlay.image, ox, oy, table);
+    // Step 9.2b fix (Owner directive, PsiGinger QC): the real-asset scene
+    // passes `None` — the companion `.spr` is a minimap overview image,
+    // not a blittable overlay; drawing it blocked the live map center and
+    // the entity markers. The synthetic scene keeps the fixture pass.
+    if let Some(overlay) = state.overlay.as_ref() {
+        let sw = overlay.image.width as i32;
+        let sh = overlay.image.height as i32;
+        let ox = state.crop.src_x + (state.crop.width - sw) / 2;
+        let oy = state.crop.src_y + (state.crop.height - sh) / 2;
+        let table = blit::active_color_table(overlay, &state.pal);
+        let _ = blit::put_spr(&mut state.fb, &clip, &overlay.image, ox, oy, table);
+    }
 
     // 3) Step 9.2 (D3): entity markers over map + overlay — after the
     // overlay by design (see fn doc), absent snapshot = no pass at all.
@@ -807,7 +816,7 @@ fn build_scene_with_map(map: MapFile) -> Result<WindowState, String> {
         tiles: checker_tiles(&diamond),
         real: None,
     };
-    assemble_scene(map, overlay, pal, tiles)
+    assemble_scene(map, Some(overlay), pal, tiles)
 }
 
 /// The two fixture checker tiles (refs 0 and 1), shared by the fixture and
@@ -822,11 +831,12 @@ fn checker_tiles(diamond: &LoadedSprite) -> [LoadedSprite; 2] {
 
 /// Shared tail of every scene builder: backbuffer, crop and the `WindowState`
 /// around the pieces each builder supplies. Step 9.2b keeps `WindowState`'s
-/// shape unchanged - the real path only swaps which map/palette/overlay/tiles
-/// arrive here.
+/// fields the same - the real path only swaps which map/palette/tiles arrive
+/// here and passes `None` for the center overlay (Owner directive: the
+/// companion `.spr` is a minimap overview, never blitted).
 fn assemble_scene(
     map: MapFile,
-    overlay: LoadedSprite,
+    overlay: Option<LoadedSprite>,
     pal: TPal,
     tiles: DemoTileset,
 ) -> Result<WindowState, String> {
@@ -934,13 +944,11 @@ fn build_real_scene(root: &std::path::Path) -> Result<WindowState, String> {
         tiles: checker_tiles(&diamond),
         real: Some(scene.tileset),
     };
-    // The install's own companion sprite wins; without one the fixture
-    // overlay keeps the scene composed exactly as before.
-    let overlay = match scene.overlay {
-        Some(overlay) => overlay,
-        None => load_sprite(MASK_SPR, RgbMode::Rgb565).map_err(|e| format!("Mask.Spr: {e}"))?,
-    };
-    assemble_scene(scene.map, overlay, scene.pal, tiles)
+    // Owner directive (PsiGinger QC): no center overlay in the real scene —
+    // the companion `Map/<name>/<name>.spr` is a minimap overview image,
+    // not a sprite, and blitting it blocked the live map and the entity
+    // markers. The synthetic path keeps the fixture Mask.Spr unchanged.
+    assemble_scene(scene.map, None, scene.pal, tiles)
 }
 
 /// Step 9.1 (D4): the real-file load seam — `.Map` **bytes** in,
